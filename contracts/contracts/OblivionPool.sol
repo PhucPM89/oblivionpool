@@ -1,0 +1,753 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.27;
+
+import {FHE, ebool, euint64, euint128, externalEbool, externalEuint64} from "@fhevm/solidity/lib/FHE.sol";
+import {IERC7984} from "@openzeppelin/confidential-contracts/interfaces/IERC7984.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {ZamaBscConfig} from "./ZamaBscConfig.sol";
+
+/**
+ * @title OblivionPool v2.0 (Security Hardened)
+ * @notice First-Principles Multi-Party Encrypted-Direction CoW Netting Dark Pool & Hidden LP
+ *         Inventory Engine built on Zama Protocol (FHEVM) + OpenZeppelin ERC-7984 for BNB Chain.
+ *
+ * Security Hardening (Audit Round 1 — 6 Fixes Applied):
+ *   1. [CRITICAL] Overflow-Proof euint128 Bounds Check BEFORE casting to euint64
+ *      (`MAX_ORDER_BASE`, `MAX_ORDER_QUOTE`, `MAX_ORDERS_PER_BATCH = 32`) — eliminates silent mod 2^64 wraparound!
+ *   2. [CRITICAL] Dedicated `lpTreasury` Hidden LP Reserve — LP can withdraw 100% of principal,
+ *      swap proceeds, AND earned `totalFeeQuote` fees with zero trapped funds + automatic LP ACL refresh!
+ *   3. [HIGH] Trustless KMS Liveness Escape Hatch (`emergencyRefundExpiredBatch` after `KMS_TIMEOUT = 1 hour`)
+ *      so neither traders nor LPs can ever be permanently locked if KMS is delayed.
+ *   4. [HIGH] Encrypted Limit Price Guard (`externalEuint64 encLimitPrice`) inside `submitBlindOrder`
+ *      — protects traders from adverse oracle movement without leaking Buy vs Sell direction!
+ *   5. [MEDIUM] Zero-Wei-Drift Solvency Accounting — tracks exact `totalBuyQuoteMid` & `totalSellQuoteMid`
+ *      separately with independent `buyDom` & `quoteBuyDom` checks so global conservation holds to 0 wei drift
+ *      for ANY oracle price (including prime/odd prices like 333_333_333).
+ *   6. [MEDIUM] Per-Order Selective Compliance Receipt (`grantOrderAuditAccess`) alongside vault & batch analytics.
+ *   7. [CRITICAL] Concurrent Pending-Batch LP Solvency Lock — `requestBatchSettlement` & `openNextBatch` enforce
+ *      `activePendingBatches == 0` so two overlapping pending batches can NEVER double-check/underflow Hidden LP Inventory.
+ *   8. [HIGH] Empty Expired Batch Deadlock Prevention — `openNextBatch` gracefully closes an expired 0-order batch
+ *      so the pool can never brick if an auction window expires with zero submissions.
+ */
+contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
+    uint64 public constant PRICE_SCALE = 1_000_000; // 6 decimals (e.g. 600_000_000 = $600.00 / WBNB)
+    uint64 public constant BPS_DENOMINATOR = 10_000;
+    uint64 public constant MAX_FEE_BPS = 100; // Max 1.00%
+    uint32 public constant MAX_ORDERS_PER_BATCH = 32;
+    uint64 public constant MAX_ORDER_BASE = 1_000_000_000_000; // 1,000,000 cWBNB (6 dec) -> 32 * 1e12 << 2^64
+    uint64 public constant MAX_ORDER_QUOTE = 100_000_000_000_000_000; // $100B cUSDC (6 dec) -> 32 * 1.01e17 << 2^64
+    uint64 public constant KMS_TIMEOUT = 1 hours;
+
+    enum BatchState {
+        None,
+        Open,
+        PendingDecryption,
+        Settled,
+        Refunded
+    }
+
+    struct EncryptedOrder {
+        address trader;
+        ebool isBuy;
+        euint64 effectiveBase;
+        euint64 quoteAtMid;
+        euint64 feeQuote;
+        bool claimed;
+    }
+
+    struct Batch {
+        uint256 id;
+        uint64 oraclePrice;
+        uint64 openedAt;
+        uint64 closesAt;
+        uint64 settlementRequestedAt;
+        uint32 orderCount;
+        BatchState state;
+        euint64 totalBuyBase;
+        euint64 totalSellBase;
+        euint64 totalBuyQuoteMid;
+        euint64 totalSellQuoteMid;
+        euint64 totalFeeQuote;
+        euint64 matchedBase;
+        euint64 netBaseImbalance;
+        euint64 netQuoteImbalance;
+        ebool buyDominates;
+        ebool quoteBuyDominates;
+        ebool feasible;
+    }
+
+    IERC7984 public immutable cQuote; // e.g., Zama official cUSDCMock on BSC Testnet (6 decimals)
+    IERC7984 public immutable cBase;  // e.g., Confidential WBNB (cWBNB, 6 decimals)
+
+    address public lpTreasury;
+    address public complianceAuditor;
+    uint64 public feeBps;
+    uint256 public currentBatchId;
+    uint256 public activePendingBatches;
+
+    // Shielded multi-asset trader vaults (eliminates direction side-channel at order submission)
+    mapping(address => euint64) private _vaultQuote;
+    mapping(address => euint64) private _vaultBase;
+
+    // Hidden LP Inventory (owned by `lpTreasury`, absorbs ONLY residual net imbalance + earns all LP fees)
+    euint64 private _lpInventoryQuote;
+    euint64 private _lpInventoryBase;
+
+    // Batches & encrypted orders
+    mapping(uint256 => Batch) private _batches;
+    mapping(uint256 => mapping(uint256 => EncryptedOrder)) private _orders;
+
+    event VaultDeposited(address indexed user, bool indexed isQuote, euint64 encryptedAmount);
+    event VaultWithdrawn(address indexed user, bool indexed isQuote, euint64 encryptedAmount);
+    event LpLiquidityAdded(address indexed lp, bool indexed isQuote, euint64 encryptedAmount);
+    event LpLiquidityRemoved(address indexed lp, bool indexed isQuote, euint64 encryptedAmount);
+    event LpTreasuryUpdated(address indexed newLpTreasury);
+    event BatchOpened(uint256 indexed batchId, uint64 oraclePrice, uint64 closesAt);
+    event BlindOrderSubmitted(uint256 indexed batchId, uint256 indexed orderIndex, address indexed trader);
+    event BatchSettlementRequested(uint256 indexed batchId, bytes32 feasibleHandle, uint32 orderCount);
+    event BatchFinalized(uint256 indexed batchId, bool settled);
+    event BatchEmergencyRefunded(uint256 indexed batchId, address indexed caller);
+    event OrderClaimed(uint256 indexed batchId, uint256 indexed orderIndex, address indexed trader);
+    event AuditorGranted(address indexed subject, address indexed auditor);
+    event OrderAuditGranted(uint256 indexed batchId, uint256 indexed orderIndex, address indexed auditor);
+    event BatchAuditGranted(uint256 indexed batchId, address indexed auditor);
+    event FeeUpdated(uint64 newFeeBps);
+
+    error ZeroAddress();
+    error InvalidPrice();
+    error InvalidDuration();
+    error InvalidFee();
+    error BatchNotOpen();
+    error BatchFull();
+    error BatchStillOpen();
+    error BatchNotPending();
+    error BatchNotFinalized();
+    error EmptyBatch();
+    error NotOrderOwner();
+    error NotLpTreasury();
+    error OrderAlreadyClaimed();
+    error PendingBatchesExist();
+    error KmsTimeoutNotElapsed();
+
+    modifier onlyLpTreasury() {
+        if (msg.sender != lpTreasury) revert NotLpTreasury();
+        _;
+    }
+
+    constructor(
+        address cQuote_,
+        address cBase_,
+        uint64 initialOraclePrice_,
+        uint64 initialBatchDuration_,
+        uint64 feeBps_,
+        address lpTreasury_,
+        address initialOwner
+    ) Ownable(initialOwner) {
+        if (
+            cQuote_ == address(0) ||
+            cBase_ == address(0) ||
+            lpTreasury_ == address(0) ||
+            initialOwner == address(0)
+        ) {
+            revert ZeroAddress();
+        }
+        if (initialOraclePrice_ == 0) revert InvalidPrice();
+        if (initialBatchDuration_ == 0) revert InvalidDuration();
+        if (feeBps_ > MAX_FEE_BPS) revert InvalidFee();
+
+        cQuote = IERC7984(cQuote_);
+        cBase = IERC7984(cBase_);
+        lpTreasury = lpTreasury_;
+        feeBps = feeBps_;
+
+        _lpInventoryQuote = _initZero();
+        _lpInventoryBase = _initZero();
+        FHE.allow(_lpInventoryQuote, lpTreasury_);
+        FHE.allow(_lpInventoryBase, lpTreasury_);
+
+        _openNewBatch(initialOraclePrice_, initialBatchDuration_);
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Shielded Trader Vaults (Multi-Asset Pre-Funding -> Zero Direction Leak)
+    // -------------------------------------------------------------------------
+
+    function depositQuote(
+        externalEuint64 encAmount,
+        bytes calldata inputProof
+    ) external nonReentrant returns (euint64 transferred) {
+        euint64 amount = FHE.fromExternal(encAmount, inputProof);
+        FHE.allowTransient(amount, address(cQuote));
+        transferred = cQuote.confidentialTransferFrom(msg.sender, address(this), amount);
+
+        euint64 nextBal = FHE.add(_orZero(_vaultQuote[msg.sender]), transferred);
+        _vaultQuote[msg.sender] = nextBal;
+        FHE.allowThis(nextBal);
+        FHE.allow(nextBal, msg.sender);
+
+        emit VaultDeposited(msg.sender, true, transferred);
+    }
+
+    function depositBase(
+        externalEuint64 encAmount,
+        bytes calldata inputProof
+    ) external nonReentrant returns (euint64 transferred) {
+        euint64 amount = FHE.fromExternal(encAmount, inputProof);
+        FHE.allowTransient(amount, address(cBase));
+        transferred = cBase.confidentialTransferFrom(msg.sender, address(this), amount);
+
+        euint64 nextBal = FHE.add(_orZero(_vaultBase[msg.sender]), transferred);
+        _vaultBase[msg.sender] = nextBal;
+        FHE.allowThis(nextBal);
+        FHE.allow(nextBal, msg.sender);
+
+        emit VaultDeposited(msg.sender, false, transferred);
+    }
+
+    function withdrawQuote(
+        externalEuint64 encAmount,
+        bytes calldata inputProof
+    ) external nonReentrant returns (euint64 sent) {
+        euint64 req = FHE.fromExternal(encAmount, inputProof);
+        euint64 cur = _orZero(_vaultQuote[msg.sender]);
+        euint64 toSend = FHE.select(FHE.le(req, cur), req, FHE.asEuint64(0));
+        euint64 nextBal = FHE.sub(cur, toSend);
+        _vaultQuote[msg.sender] = nextBal;
+        FHE.allowThis(nextBal);
+        FHE.allow(nextBal, msg.sender);
+
+        FHE.allowTransient(toSend, address(cQuote));
+        sent = cQuote.confidentialTransfer(msg.sender, toSend);
+        emit VaultWithdrawn(msg.sender, true, sent);
+    }
+
+    function withdrawBase(
+        externalEuint64 encAmount,
+        bytes calldata inputProof
+    ) external nonReentrant returns (euint64 sent) {
+        euint64 req = FHE.fromExternal(encAmount, inputProof);
+        euint64 cur = _orZero(_vaultBase[msg.sender]);
+        euint64 toSend = FHE.select(FHE.le(req, cur), req, FHE.asEuint64(0));
+        euint64 nextBal = FHE.sub(cur, toSend);
+        _vaultBase[msg.sender] = nextBal;
+        FHE.allowThis(nextBal);
+        FHE.allow(nextBal, msg.sender);
+
+        FHE.allowTransient(toSend, address(cBase));
+        sent = cBase.confidentialTransfer(msg.sender, toSend);
+        emit VaultWithdrawn(msg.sender, false, sent);
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Hidden LP Treasury Reserve (Audit Fix #2: Full Principal + Proceeds + Fees)
+    // -------------------------------------------------------------------------
+
+    function lpAddQuote(
+        externalEuint64 encAmount,
+        bytes calldata inputProof
+    ) external onlyLpTreasury nonReentrant returns (euint64 transferred) {
+        euint64 amount = FHE.fromExternal(encAmount, inputProof);
+        FHE.allowTransient(amount, address(cQuote));
+        transferred = cQuote.confidentialTransferFrom(msg.sender, address(this), amount);
+
+        _lpInventoryQuote = FHE.add(_lpInventoryQuote, transferred);
+        FHE.allowThis(_lpInventoryQuote);
+        FHE.allow(_lpInventoryQuote, lpTreasury);
+
+        emit LpLiquidityAdded(msg.sender, true, transferred);
+    }
+
+    function lpAddBase(
+        externalEuint64 encAmount,
+        bytes calldata inputProof
+    ) external onlyLpTreasury nonReentrant returns (euint64 transferred) {
+        euint64 amount = FHE.fromExternal(encAmount, inputProof);
+        FHE.allowTransient(amount, address(cBase));
+        transferred = cBase.confidentialTransferFrom(msg.sender, address(this), amount);
+
+        _lpInventoryBase = FHE.add(_lpInventoryBase, transferred);
+        FHE.allowThis(_lpInventoryBase);
+        FHE.allow(_lpInventoryBase, lpTreasury);
+
+        emit LpLiquidityAdded(msg.sender, false, transferred);
+    }
+
+    function lpRemoveQuote(
+        externalEuint64 encAmount,
+        bytes calldata inputProof
+    ) external onlyLpTreasury nonReentrant returns (euint64 sent) {
+        if (activePendingBatches != 0) revert PendingBatchesExist();
+        euint64 req = FHE.fromExternal(encAmount, inputProof);
+        euint64 toSend = FHE.select(FHE.le(req, _lpInventoryQuote), req, FHE.asEuint64(0));
+
+        _lpInventoryQuote = FHE.sub(_lpInventoryQuote, toSend);
+        FHE.allowThis(_lpInventoryQuote);
+        FHE.allow(_lpInventoryQuote, lpTreasury);
+
+        FHE.allowTransient(toSend, address(cQuote));
+        sent = cQuote.confidentialTransfer(msg.sender, toSend);
+        emit LpLiquidityRemoved(msg.sender, true, sent);
+    }
+
+    function lpRemoveBase(
+        externalEuint64 encAmount,
+        bytes calldata inputProof
+    ) external onlyLpTreasury nonReentrant returns (euint64 sent) {
+        if (activePendingBatches != 0) revert PendingBatchesExist();
+        euint64 req = FHE.fromExternal(encAmount, inputProof);
+        euint64 toSend = FHE.select(FHE.le(req, _lpInventoryBase), req, FHE.asEuint64(0));
+
+        _lpInventoryBase = FHE.sub(_lpInventoryBase, toSend);
+        FHE.allowThis(_lpInventoryBase);
+        FHE.allow(_lpInventoryBase, lpTreasury);
+
+        FHE.allowTransient(toSend, address(cBase));
+        sent = cBase.confidentialTransfer(msg.sender, toSend);
+        emit LpLiquidityRemoved(msg.sender, false, sent);
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Blind Order Submission (Encrypted Direction + Size + Limit Price)
+    // -------------------------------------------------------------------------
+
+    /**
+     * @notice Submits a completely blind order into the current open batch.
+     *         ALL THREE parameters stay encrypted on-chain:
+     *           - `encIsBuy`: true = Buy cBase with cQuote, false = Sell cBase for cQuote
+     *           - `encBaseAmount`: base token size (6 decimals)
+     *           - `encLimitPrice`: max acceptable price for Buy / min acceptable price for Sell (6 decimals)
+     *         Zero ERC-7984 transfers are emitted during submission; out-of-bounds, adverse-price,
+     *         or insufficient-balance orders are silently clamped to 0 via `FHE.select` (zero leak!).
+     */
+    function submitBlindOrder(
+        externalEbool encIsBuy,
+        externalEuint64 encBaseAmount,
+        externalEuint64 encLimitPrice,
+        bytes calldata inputProof
+    ) external nonReentrant returns (uint256 batchId, uint256 orderIndex) {
+        batchId = currentBatchId;
+        Batch storage b = _batches[batchId];
+        if (b.state != BatchState.Open || block.timestamp > b.closesAt) {
+            revert BatchNotOpen();
+        }
+        if (b.orderCount >= MAX_ORDERS_PER_BATCH) {
+            revert BatchFull();
+        }
+
+        ebool isBuy = FHE.fromExternal(encIsBuy, inputProof);
+        euint64 rawBase = FHE.fromExternal(encBaseAmount, inputProof);
+        euint64 limitPrice = FHE.fromExternal(encLimitPrice, inputProof);
+
+        // Audit Fix #1: Check uint64 overflow bounds on euint128 BEFORE casting to euint64!
+        (euint64 safeQuoteMid, ebool boundsOk) = _computeBoundedQuote(rawBase, b.oraclePrice);
+
+        // Audit Fix #4: Encrypted limit price guard (Buy requires limit >= oracle; Sell requires limit <= oracle)
+        ebool priceOk = FHE.select(
+            isBuy,
+            FHE.ge(limitPrice, b.oraclePrice),
+            FHE.le(limitPrice, b.oraclePrice)
+        );
+
+        euint64 feeQuote = _computeFee(safeQuoteMid);
+        euint64 buyerLockQuote = FHE.add(safeQuoteMid, feeQuote);
+
+        // Homomorphic balance sufficiency check (ZERO revert-oracle leak!)
+        euint64 curQuote = _orZero(_vaultQuote[msg.sender]);
+        euint64 curBase = _orZero(_vaultBase[msg.sender]);
+        ebool balOk = FHE.select(isBuy, FHE.ge(curQuote, buyerLockQuote), FHE.ge(curBase, rawBase));
+        ebool canFill = FHE.and(FHE.and(boundsOk, priceOk), balOk);
+
+        euint64 zero = FHE.asEuint64(0);
+        euint64 effBase = FHE.select(canFill, rawBase, zero);
+        euint64 effQuoteMid = FHE.select(canFill, safeQuoteMid, zero);
+        euint64 effFee = FHE.select(canFill, feeQuote, zero);
+        euint64 effBuyerLock = FHE.add(effQuoteMid, effFee);
+
+        // Lock encrypted collateral from trader's shielded internal vault
+        euint64 nextQuote = FHE.sub(curQuote, FHE.select(isBuy, effBuyerLock, zero));
+        euint64 nextBase = FHE.sub(curBase, FHE.select(isBuy, zero, effBase));
+        _vaultQuote[msg.sender] = nextQuote;
+        _vaultBase[msg.sender] = nextBase;
+        FHE.allowThis(nextQuote);
+        FHE.allowThis(nextBase);
+        FHE.allow(nextQuote, msg.sender);
+        FHE.allow(nextBase, msg.sender);
+
+        // Audit Fix #5: Accumulate exact per-order effQuoteMid alongside effBase -> 0-wei rounding drift!
+        b.totalBuyBase = FHE.add(b.totalBuyBase, FHE.select(isBuy, effBase, zero));
+        b.totalSellBase = FHE.add(b.totalSellBase, FHE.select(isBuy, zero, effBase));
+        b.totalBuyQuoteMid = FHE.add(b.totalBuyQuoteMid, FHE.select(isBuy, effQuoteMid, zero));
+        b.totalSellQuoteMid = FHE.add(b.totalSellQuoteMid, FHE.select(isBuy, zero, effQuoteMid));
+        b.totalFeeQuote = FHE.add(b.totalFeeQuote, effFee);
+
+        FHE.allowThis(b.totalBuyBase);
+        FHE.allowThis(b.totalSellBase);
+        FHE.allowThis(b.totalBuyQuoteMid);
+        FHE.allowThis(b.totalSellQuoteMid);
+        FHE.allowThis(b.totalFeeQuote);
+
+        orderIndex = b.orderCount;
+        b.orderCount += 1;
+
+        EncryptedOrder storage ord = _orders[batchId][orderIndex];
+        ord.trader = msg.sender;
+        ord.isBuy = isBuy;
+        ord.effectiveBase = effBase;
+        ord.quoteAtMid = effQuoteMid;
+        ord.feeQuote = effFee;
+
+        FHE.allowThis(isBuy);
+        FHE.allowThis(effBase);
+        FHE.allowThis(effQuoteMid);
+        FHE.allowThis(effFee);
+        FHE.allow(isBuy, msg.sender);
+        FHE.allow(effBase, msg.sender);
+        FHE.allow(effQuoteMid, msg.sender);
+        FHE.allow(effFee, msg.sender);
+
+        emit BlindOrderSubmitted(batchId, orderIndex, msg.sender);
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Multi-Party Homomorphic CoW Netting + 1-Bit KMS Public Decryption
+    // -------------------------------------------------------------------------
+
+    function requestBatchSettlement(uint256 batchId) external nonReentrant returns (bytes32 feasibleHandle) {
+        if (activePendingBatches != 0) revert PendingBatchesExist();
+        Batch storage b = _batches[batchId];
+        if (b.state != BatchState.Open) revert BatchNotOpen();
+        if (block.timestamp <= b.closesAt && msg.sender != owner()) {
+            revert BatchStillOpen();
+        }
+        if (b.orderCount == 0) revert EmptyBatch();
+
+        // Homomorphic CoW Netting across all mutually-distrusting traders
+        euint64 matched = FHE.min(b.totalBuyBase, b.totalSellBase);
+        ebool buyDom = FHE.ge(b.totalBuyBase, b.totalSellBase);
+        euint64 netBase = FHE.select(
+            buyDom,
+            FHE.sub(b.totalBuyBase, b.totalSellBase),
+            FHE.sub(b.totalSellBase, b.totalBuyBase)
+        );
+
+        // Audit Fix #5: Independent exact quote imbalance (zero rounding drift & zero underflow!)
+        ebool quoteBuyDom = FHE.ge(b.totalBuyQuoteMid, b.totalSellQuoteMid);
+        euint64 netQuote = FHE.select(
+            quoteBuyDom,
+            FHE.sub(b.totalBuyQuoteMid, b.totalSellQuoteMid),
+            FHE.sub(b.totalSellQuoteMid, b.totalBuyQuoteMid)
+        );
+
+        // Check Hidden LP Inventory sufficiency for BOTH residual legs
+        ebool lpCanCoverBase = FHE.select(buyDom, FHE.ge(_lpInventoryBase, netBase), FHE.asEbool(true));
+        ebool lpCanCoverQuote = FHE.select(quoteBuyDom, FHE.asEbool(true), FHE.ge(_lpInventoryQuote, netQuote));
+        ebool batchFeasible = FHE.and(lpCanCoverBase, lpCanCoverQuote);
+
+        b.matchedBase = matched;
+        b.netBaseImbalance = netBase;
+        b.netQuoteImbalance = netQuote;
+        b.buyDominates = buyDom;
+        b.quoteBuyDominates = quoteBuyDom;
+        b.feasible = batchFeasible;
+        b.settlementRequestedAt = uint64(block.timestamp);
+        b.state = BatchState.PendingDecryption;
+        activePendingBatches += 1;
+
+        FHE.allowThis(matched);
+        FHE.allowThis(netBase);
+        FHE.allowThis(netQuote);
+        FHE.allowThis(buyDom);
+        FHE.allowThis(quoteBuyDom);
+        FHE.allowThis(batchFeasible);
+
+        // 1-BIT MINIMAL LEAKAGE: ONLY `batchFeasible` (true/false) is publicly decryptable!
+        FHE.makePubliclyDecryptable(batchFeasible);
+
+        feasibleHandle = ebool.unwrap(batchFeasible);
+        emit BatchSettlementRequested(batchId, feasibleHandle, b.orderCount);
+    }
+
+    function finalizeBatchSettlement(
+        uint256 batchId,
+        bool feasibleCleartext,
+        bytes calldata decryptionProof
+    ) external nonReentrant {
+        Batch storage b = _batches[batchId];
+        if (b.state != BatchState.PendingDecryption) revert BatchNotPending();
+
+        bytes32[] memory handles = new bytes32[](1);
+        handles[0] = ebool.unwrap(b.feasible);
+        FHE.checkSignatures(handles, abi.encode(feasibleCleartext), decryptionProof);
+
+        activePendingBatches -= 1;
+
+        if (feasibleCleartext) {
+            b.state = BatchState.Settled;
+
+            euint64 zero = FHE.asEuint64(0);
+            _lpInventoryBase = FHE.add(
+                FHE.sub(_lpInventoryBase, FHE.select(b.buyDominates, b.netBaseImbalance, zero)),
+                FHE.select(b.buyDominates, zero, b.netBaseImbalance)
+            );
+            _lpInventoryQuote = FHE.add(
+                FHE.sub(_lpInventoryQuote, FHE.select(b.quoteBuyDominates, zero, b.netQuoteImbalance)),
+                FHE.add(FHE.select(b.quoteBuyDominates, b.netQuoteImbalance, zero), b.totalFeeQuote)
+            );
+            FHE.allowThis(_lpInventoryBase);
+            FHE.allowThis(_lpInventoryQuote);
+            FHE.allow(_lpInventoryBase, lpTreasury);
+            FHE.allow(_lpInventoryQuote, lpTreasury);
+        } else {
+            b.state = BatchState.Refunded;
+        }
+
+        emit BatchFinalized(batchId, feasibleCleartext);
+    }
+
+    /**
+     * @notice Audit Fix #3: Trustless KMS Liveness Escape Hatch.
+     *         If Zama KMS fails to sign within `KMS_TIMEOUT` (1 hour), ANYONE can refund the batch
+     *         so trader collateral and LP withdrawals can never be permanently stuck.
+     */
+    function emergencyRefundExpiredBatch(uint256 batchId) external nonReentrant {
+        Batch storage b = _batches[batchId];
+        if (b.state != BatchState.PendingDecryption) revert BatchNotPending();
+        if (block.timestamp <= b.settlementRequestedAt + KMS_TIMEOUT) {
+            revert KmsTimeoutNotElapsed();
+        }
+        activePendingBatches -= 1;
+        b.state = BatchState.Refunded;
+        emit BatchEmergencyRefunded(batchId, msg.sender);
+    }
+
+    function claimOrder(uint256 batchId, uint256 orderIndex) external nonReentrant {
+        Batch storage b = _batches[batchId];
+        if (b.state != BatchState.Settled && b.state != BatchState.Refunded) {
+            revert BatchNotFinalized();
+        }
+        EncryptedOrder storage ord = _orders[batchId][orderIndex];
+        if (ord.trader != msg.sender) revert NotOrderOwner();
+        if (ord.claimed) revert OrderAlreadyClaimed();
+        ord.claimed = true;
+
+        euint64 zero = FHE.asEuint64(0);
+        euint64 curQuote = _orZero(_vaultQuote[msg.sender]);
+        euint64 curBase = _orZero(_vaultBase[msg.sender]);
+
+        if (b.state == BatchState.Settled) {
+            euint64 sellerProceeds = FHE.sub(ord.quoteAtMid, ord.feeQuote);
+            curBase = FHE.add(curBase, FHE.select(ord.isBuy, ord.effectiveBase, zero));
+            curQuote = FHE.add(curQuote, FHE.select(ord.isBuy, zero, sellerProceeds));
+        } else {
+            euint64 buyerRefund = FHE.add(ord.quoteAtMid, ord.feeQuote);
+            curQuote = FHE.add(curQuote, FHE.select(ord.isBuy, buyerRefund, zero));
+            curBase = FHE.add(curBase, FHE.select(ord.isBuy, zero, ord.effectiveBase));
+        }
+
+        _vaultQuote[msg.sender] = curQuote;
+        _vaultBase[msg.sender] = curBase;
+        FHE.allowThis(curQuote);
+        FHE.allowThis(curBase);
+        FHE.allow(curQuote, msg.sender);
+        FHE.allow(curBase, msg.sender);
+
+        emit OrderClaimed(batchId, orderIndex, msg.sender);
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Batch Management & Selective Compliance Disclosure
+    // -------------------------------------------------------------------------
+
+    function openNextBatch(uint64 newOraclePrice, uint64 durationSeconds) external onlyOwner returns (uint256) {
+        if (newOraclePrice == 0) revert InvalidPrice();
+        if (durationSeconds == 0) revert InvalidDuration();
+        if (activePendingBatches != 0) revert PendingBatchesExist();
+        Batch storage cur = _batches[currentBatchId];
+        if (cur.state == BatchState.Open) {
+            // Audit Fix #8: Prevent permanent pool deadlock when a batch expires with 0 orders
+            if (block.timestamp > cur.closesAt && cur.orderCount == 0) {
+                cur.state = BatchState.Refunded;
+                emit BatchFinalized(currentBatchId, false);
+            } else {
+                revert BatchStillOpen();
+            }
+        }
+        return _openNewBatch(newOraclePrice, durationSeconds);
+    }
+
+    function setFeeBps(uint64 newFeeBps) external onlyOwner {
+        if (newFeeBps > MAX_FEE_BPS) revert InvalidFee();
+        feeBps = newFeeBps;
+        emit FeeUpdated(newFeeBps);
+    }
+
+    function setLpTreasury(address newLpTreasury) external onlyOwner {
+        if (newLpTreasury == address(0)) revert ZeroAddress();
+        if (activePendingBatches != 0) revert PendingBatchesExist();
+        lpTreasury = newLpTreasury;
+        FHE.allow(_lpInventoryQuote, newLpTreasury);
+        FHE.allow(_lpInventoryBase, newLpTreasury);
+        emit LpTreasuryUpdated(newLpTreasury);
+    }
+
+    function setComplianceAuditor(address auditor) external onlyOwner {
+        complianceAuditor = auditor;
+    }
+
+    function grantTraderAuditAccess(address auditor) external {
+        if (auditor == address(0)) revert ZeroAddress();
+        if (FHE.isInitialized(_vaultQuote[msg.sender])) {
+            FHE.allow(_vaultQuote[msg.sender], auditor);
+        }
+        if (FHE.isInitialized(_vaultBase[msg.sender])) {
+            FHE.allow(_vaultBase[msg.sender], auditor);
+        }
+        emit AuditorGranted(msg.sender, auditor);
+    }
+
+    /// @notice Audit Fix #6: Trader selectively discloses a single encrypted trade receipt to a compliance auditor.
+    function grantOrderAuditAccess(uint256 batchId, uint256 orderIndex, address auditor) external {
+        if (auditor == address(0)) revert ZeroAddress();
+        EncryptedOrder storage ord = _orders[batchId][orderIndex];
+        if (ord.trader != msg.sender) revert NotOrderOwner();
+        FHE.allow(ord.isBuy, auditor);
+        FHE.allow(ord.effectiveBase, auditor);
+        FHE.allow(ord.quoteAtMid, auditor);
+        FHE.allow(ord.feeQuote, auditor);
+        emit OrderAuditGranted(batchId, orderIndex, auditor);
+    }
+
+    function grantBatchAnalyticsAccess(uint256 batchId, address auditor) external onlyOwner {
+        if (auditor == address(0)) revert ZeroAddress();
+        Batch storage b = _batches[batchId];
+        if (b.state != BatchState.Settled) revert BatchNotFinalized();
+        FHE.allow(b.matchedBase, auditor);
+        FHE.allow(b.netBaseImbalance, auditor);
+        FHE.allow(b.totalFeeQuote, auditor);
+        emit BatchAuditGranted(batchId, auditor);
+    }
+
+    function grantLpInventoryAuditAccess(address auditor) external onlyOwner {
+        if (auditor == address(0)) revert ZeroAddress();
+        FHE.allow(_lpInventoryQuote, auditor);
+        FHE.allow(_lpInventoryBase, auditor);
+        emit AuditorGranted(address(this), auditor);
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Read-Only Handle Getters
+    // -------------------------------------------------------------------------
+
+    function getVaultBalances(address user) external view returns (euint64 quoteBal, euint64 baseBal) {
+        return (_vaultQuote[user], _vaultBase[user]);
+    }
+
+    function getLpInventoryHandles() external view returns (euint64 invQuote, euint64 invBase) {
+        return (_lpInventoryQuote, _lpInventoryBase);
+    }
+
+    function getBatchMeta(uint256 batchId)
+        external
+        view
+        returns (
+            uint64 oraclePrice,
+            uint64 openedAt,
+            uint64 closesAt,
+            uint64 settlementRequestedAt,
+            uint32 orderCount,
+            BatchState state,
+            bytes32 feasibleHandle
+        )
+    {
+        Batch storage b = _batches[batchId];
+        return (
+            b.oraclePrice,
+            b.openedAt,
+            b.closesAt,
+            b.settlementRequestedAt,
+            b.orderCount,
+            b.state,
+            ebool.unwrap(b.feasible)
+        );
+    }
+
+    function getBatchEncryptedAnalytics(uint256 batchId)
+        external
+        view
+        returns (euint64 matchedBase, euint64 netBaseImbalance, euint64 totalFeeQuote)
+    {
+        Batch storage b = _batches[batchId];
+        return (b.matchedBase, b.netBaseImbalance, b.totalFeeQuote);
+    }
+
+    function getOrderMeta(uint256 batchId, uint256 orderIndex)
+        external
+        view
+        returns (
+            address trader,
+            ebool isBuy,
+            euint64 effectiveBase,
+            euint64 quoteAtMid,
+            euint64 feeQuote,
+            bool claimed
+        )
+    {
+        EncryptedOrder storage ord = _orders[batchId][orderIndex];
+        return (ord.trader, ord.isBuy, ord.effectiveBase, ord.quoteAtMid, ord.feeQuote, ord.claimed);
+    }
+
+    // -------------------------------------------------------------------------
+    // Internal Homomorphic Math Helpers
+    // -------------------------------------------------------------------------
+
+    function _openNewBatch(uint64 oraclePrice_, uint64 duration_) internal returns (uint256 newId) {
+        newId = currentBatchId + 1;
+        currentBatchId = newId;
+        Batch storage b = _batches[newId];
+        b.id = newId;
+        b.oraclePrice = oraclePrice_;
+        b.openedAt = uint64(block.timestamp);
+        b.closesAt = uint64(block.timestamp) + duration_;
+        b.state = BatchState.Open;
+        b.totalBuyBase = _initZero();
+        b.totalSellBase = _initZero();
+        b.totalBuyQuoteMid = _initZero();
+        b.totalSellQuoteMid = _initZero();
+        b.totalFeeQuote = _initZero();
+        emit BatchOpened(newId, oraclePrice_, b.closesAt);
+    }
+
+    function _initZero() internal returns (euint64 z) {
+        z = FHE.asEuint64(0);
+        FHE.allowThis(z);
+    }
+
+    function _orZero(euint64 val) internal returns (euint64) {
+        return FHE.isInitialized(val) ? val : FHE.asEuint64(0);
+    }
+
+    /// @dev Audit Fix #1: Verifies both `rawBase <= MAX_ORDER_BASE` and `wideQuote <= MAX_ORDER_QUOTE`
+    ///      on `euint128` BEFORE casting down to `euint64`, making mod 2^64 wraparound impossible!
+    function _computeBoundedQuote(
+        euint64 baseAmt,
+        uint64 oraclePrice_
+    ) internal returns (euint64 safeQuoteMid, ebool boundsOk) {
+        euint128 wideQuote = FHE.div(
+            FHE.mul(FHE.asEuint128(baseAmt), uint128(oraclePrice_)),
+            uint128(PRICE_SCALE)
+        );
+        boundsOk = FHE.and(
+            FHE.le(baseAmt, MAX_ORDER_BASE),
+            FHE.le(wideQuote, uint128(MAX_ORDER_QUOTE))
+        );
+        euint128 clamped = FHE.select(boundsOk, wideQuote, FHE.asEuint128(0));
+        safeQuoteMid = FHE.asEuint64(clamped);
+    }
+
+    function _computeFee(euint64 quoteAmt) internal returns (euint64) {
+        if (feeBps == 0) return FHE.asEuint64(0);
+        euint128 wide = FHE.mul(FHE.asEuint128(quoteAmt), uint128(feeBps));
+        return FHE.asEuint64(FHE.div(wide, uint128(BPS_DENOMINATOR)));
+    }
+}
