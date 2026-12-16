@@ -155,6 +155,31 @@ export async function POST() {
       detail: `Decrypted 1 bit feasible=${clearFeasible} (${proofBytes}-byte threshold proof in ${kmsMs}ms)`,
     });
 
+    // Auto-claim all demo orders belonging to Trader A / Trader B so vault balances recycle cleanly
+    const finalMeta = await poolOwner.getBatchMeta(batchId);
+    const totalOrds = Number(finalMeta.orderCount);
+    let claimedCount = 0;
+    for (let i = 0; i < totalOrds; i++) {
+      const o = await poolOwner.getOrderMeta(batchId, i);
+      if (o.claimed) continue;
+      const addr = String(o.trader).toLowerCase();
+      if (addr === ownerWallet.address.toLowerCase()) {
+        const txC = await poolOwner.claimOrder(batchId, i);
+        await txC.wait();
+        claimedCount++;
+      } else if (addr === traderB.address.toLowerCase()) {
+        const txC = await poolB.claimOrder(batchId, i);
+        await txC.wait();
+        claimedCount++;
+      }
+    }
+    if (claimedCount > 0) {
+      steps.push({
+        step: `4. Auto-Claimed ${claimedCount} Settled Encrypted Order(s)`,
+        detail: "Encrypted outputs credited back to shielded vaults (zero trapped demo liquidity)",
+      });
+    }
+
     // Open next batch synced with LIVE Chainlink BNB/USD BSC Testnet price!
     let nextPriceRaw = oraclePriceRaw;
     let nextPriceUsd = Number(oraclePriceRaw) / 1e6;
@@ -174,7 +199,7 @@ export async function POST() {
     await txOpen.wait();
     const newBatchId = Number(await poolOwner.currentBatchId());
     steps.push({
-      step: `4. Opened Batch #${newBatchId} (Live Chainlink BNB/USD = $${nextPriceUsd.toFixed(2)})`,
+      step: `5. Opened Batch #${newBatchId} (Live Chainlink BNB/USD = $${nextPriceUsd.toFixed(2)})`,
       txHash: txOpen.hash,
       url: bscTxUrl(txOpen.hash),
       detail: "Ready for new blind orders immediately",
