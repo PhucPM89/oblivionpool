@@ -1,0 +1,198 @@
+import { NextResponse } from "next/server";
+import { ethers } from "ethers";
+import { POOL_ABI, ZAMA_BSC_CONFIG, bscTxUrl } from "@/lib/oblivion";
+import { getBscFheInstance } from "@/lib/fheServer";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+const CHAINLINK_BNB_USD_BSC_TESTNET = "0x2514895c72f50D8bd4B4F9b1110F0D6bD2c97526";
+const CHAINLINK_ABI = [
+  "function latestRoundData() view returns (uint80,int256,uint256,uint256,uint80)",
+  "function decimals() view returns (uint8)",
+];
+
+let lastSettleMs = 0;
+
+async function sleep(ms: number) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+export async function POST() {
+  try {
+    const rawKey = (process.env.RELAYER_PRIVATE_KEY || process.env.DEPLOYER_PRIVATE_KEY || "").trim();
+    if (!rawKey) {
+      return NextResponse.json({ ok: false, error: "Relayer key not configured." }, { status: 503 });
+    }
+    const now = Date.now();
+    if (now - lastSettleMs < 25_000) {
+      const waitSec = Math.ceil((25_000 - (now - lastSettleMs)) / 1000);
+      return NextResponse.json(
+        { ok: false, error: `Cooldown active — wait ${waitSec}s before running another live KMS settlement.` },
+        { status: 429 }
+      );
+    }
+    lastSettleMs = now;
+
+    const provider = new ethers.JsonRpcProvider(ZAMA_BSC_CONFIG.rpcUrl);
+    const ownerWallet = new ethers.Wallet(rawKey, provider);
+    const traderB = new ethers.Wallet(
+      ethers.keccak256(ethers.toUtf8Bytes(`oblivionpool-trader-b-${ownerWallet.address}`)),
+      provider
+    );
+
+    const poolAddr = ZAMA_BSC_CONFIG.contracts.oblivionPool;
+    const poolOwner = new ethers.Contract(poolAddr, POOL_ABI, ownerWallet);
+    const poolB = new ethers.Contract(poolAddr, POOL_ABI, traderB);
+
+    const batchId = Number(await poolOwner.currentBatchId());
+    let meta = await poolOwner.getBatchMeta(batchId);
+    const oraclePriceRaw = BigInt(meta.oraclePrice);
+    const fhe = await getBscFheInstance();
+    const steps: Array<{ step: string; txHash?: string; url?: string; detail: string }> = [];
+
+    if (Number(meta.state) === 1) {
+      // Ensure at least 2 multi-party orders exist in this batch so CoW netting occurs!
+      if (Number(meta.orderCount) === 0) {
+        const encA = await fhe
+          .createEncryptedInput(poolAddr, ownerWallet.address)
+          .addBool(true)
+          .add64(250_000n) // 0.25 cWBNB BUY
+          .add64(oraclePriceRaw + 50_000_000n)
+          .encrypt();
+        const txA = await poolOwner.submitBlindOrder(
+          ethers.hexlify(encA.handles[0]),
+          ethers.hexlify(encA.handles[1]),
+          ethers.hexlify(encA.handles[2]),
+          ethers.hexlify(encA.inputProof)
+        );
+        await txA.wait();
+        steps.push({
+          step: "1a. Trader A Blind Order (BUY 0.25 cWBNB)",
+          txHash: txA.hash,
+          url: bscTxUrl(txA.hash),
+          detail: "Encrypted ebool=true submitted into batch",
+        });
+      }
+
+      // Add opposing Trader B blind SELL order for real multi-party CoW netting
+      const encB = await fhe
+        .createEncryptedInput(poolAddr, traderB.address)
+        .addBool(false)
+        .add64(200_000n) // 0.20 cWBNB SELL
+        .add64(oraclePriceRaw > 50_000_000n ? oraclePriceRaw - 50_000_000n : 1_000_000n)
+        .encrypt();
+      const txB = await poolB.submitBlindOrder(
+        ethers.hexlify(encB.handles[0]),
+        ethers.hexlify(encB.handles[1]),
+        ethers.hexlify(encB.handles[2]),
+        ethers.hexlify(encB.inputProof)
+      );
+      await txB.wait();
+      steps.push({
+        step: "1. Counterparty Trader B Blind Order (SELL 0.20 cWBNB)",
+        txHash: txB.hash,
+        url: bscTxUrl(txB.hash),
+        detail: "Opposing encrypted ebool=false order enables live multi-party CoW netting",
+      });
+
+      const txReq = await poolOwner.requestBatchSettlement(batchId);
+      await txReq.wait();
+      steps.push({
+        step: `2. Homomorphic CoW Netting & 1-Bit KMS Request (Batch #${batchId})`,
+        txHash: txReq.hash,
+        url: bscTxUrl(txReq.hash),
+        detail: "FHE.makePubliclyDecryptable(batchFeasible) emitted on BSC Testnet",
+      });
+      meta = await poolOwner.getBatchMeta(batchId);
+    }
+
+    if (Number(meta.state) !== 2) {
+      return NextResponse.json(
+        { ok: false, error: `Batch #${batchId} is in unexpected state ${meta.state}` },
+        { status: 409 }
+      );
+    }
+
+    const feasibleHandle = String(meta.feasibleHandle);
+    const tKms0 = Date.now();
+    let pubDec: { clearValues: Record<string, bigint | boolean | string>; decryptionProof: string } | null = null;
+    for (let attempt = 1; attempt <= 12; attempt++) {
+      try {
+        pubDec = await fhe.publicDecrypt([feasibleHandle]);
+        if (pubDec?.decryptionProof) break;
+      } catch {
+        // KMS signing in progress
+      }
+      await sleep(2500);
+    }
+    if (!pubDec?.decryptionProof) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "Zama KMS is still signing this batch's 1-bit proof — click again in 10 seconds to finalize!",
+          feasibleHandle,
+          steps,
+        },
+        { status: 202 }
+      );
+    }
+
+    const kmsMs = Date.now() - tKms0;
+    const clearFeasible = Boolean(
+      pubDec.clearValues?.[feasibleHandle] ??
+        pubDec.clearValues?.[feasibleHandle.toLowerCase()] ??
+        Object.values(pubDec.clearValues || {})[0]
+    );
+    const proofBytes = (pubDec.decryptionProof.length - 2) / 2;
+
+    const txFin = await poolOwner.finalizeBatchSettlement(batchId, clearFeasible, pubDec.decryptionProof);
+    await txFin.wait();
+    steps.push({
+      step: `3. Zama KMS 1-Bit Finalization (FHE.checkSignatures)`,
+      txHash: txFin.hash,
+      url: bscTxUrl(txFin.hash),
+      detail: `Decrypted 1 bit feasible=${clearFeasible} (${proofBytes}-byte threshold proof in ${kmsMs}ms)`,
+    });
+
+    // Open next batch synced with LIVE Chainlink BNB/USD BSC Testnet price!
+    let nextPriceRaw = oraclePriceRaw;
+    let nextPriceUsd = Number(oraclePriceRaw) / 1e6;
+    try {
+      const cl = new ethers.Contract(CHAINLINK_BNB_USD_BSC_TESTNET, CHAINLINK_ABI, provider);
+      const [rd, dec] = await Promise.all([cl.latestRoundData(), cl.decimals()]);
+      const usd = Number(rd[1]) / 10 ** Number(dec);
+      if (usd > 50 && usd < 5000) {
+        nextPriceRaw = BigInt(Math.round(usd * 1_000_000));
+        nextPriceUsd = Number((Number(nextPriceRaw) / 1e6).toFixed(2));
+      }
+    } catch {
+      // Keep previous oracle price if feed unreachable
+    }
+
+    const txOpen = await poolOwner.openNextBatch(nextPriceRaw, BigInt(86400 * 30));
+    await txOpen.wait();
+    const newBatchId = Number(await poolOwner.currentBatchId());
+    steps.push({
+      step: `4. Opened Batch #${newBatchId} (Live Chainlink BNB/USD = $${nextPriceUsd.toFixed(2)})`,
+      txHash: txOpen.hash,
+      url: bscTxUrl(txOpen.hash),
+      detail: "Ready for new blind orders immediately",
+    });
+
+    return NextResponse.json({
+      ok: true,
+      settledBatchId: batchId,
+      newOpenBatchId: newBatchId,
+      newOraclePriceUsd: nextPriceUsd,
+      feasibleHandle,
+      kmsDecryptedBit: clearFeasible,
+      kmsProofBytes: proofBytes,
+      kmsLatencyMs: kmsMs,
+      steps,
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return NextResponse.json({ ok: false, error: msg }, { status: 500 });
+  }
+}

@@ -53,6 +53,7 @@ export const POOL_ABI = [
   "function requestBatchSettlement(uint256 batchId) returns (bytes32 feasibleHandle)",
   "function finalizeBatchSettlement(uint256 batchId, bool feasibleCleartext, bytes decryptionProof)",
   "function claimOrder(uint256 batchId, uint256 orderIndex)",
+  "function openNextBatch(uint64 newOraclePrice, uint64 durationSeconds) returns (uint256)",
   "function depositQuote(bytes32 encAmount, bytes inputProof) returns (bytes32)",
   "function depositBase(bytes32 encAmount, bytes inputProof) returns (bytes32)",
   "function grantOrderAuditAccess(uint256 batchId, uint256 orderIndex, address auditor)",

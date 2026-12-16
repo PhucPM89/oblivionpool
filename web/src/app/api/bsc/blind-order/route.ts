@@ -1,49 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ethers } from "ethers";
 import { POOL_ABI, ZAMA_BSC_CONFIG, bscTxUrl } from "@/lib/oblivion";
+import { getBscFheInstance } from "@/lib/fheServer";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 let lastRelayedMs = 0;
-let cachedFheInstance: unknown = null;
-
-async function getFheInstance() {
-  if (cachedFheInstance) return cachedFheInstance as {
-    createEncryptedInput: (contractAddr: string, userAddr: string) => {
-      addBool: (v: boolean) => {
-        add64: (v: bigint) => {
-          add64: (v: bigint) => {
-            encrypt: () => Promise<{ handles: Uint8Array[]; inputProof: Uint8Array }>;
-          };
-        };
-      };
-    };
-  };
-  const { createInstance } = await import("@zama-fhe/relayer-sdk/node");
-  cachedFheInstance = await createInstance({
-    aclContractAddress: ZAMA_BSC_CONFIG.aclContractAddress,
-    kmsContractAddress: ZAMA_BSC_CONFIG.kmsContractAddress,
-    inputVerifierContractAddress: ZAMA_BSC_CONFIG.inputVerifierContractAddress,
-    verifyingContractAddressDecryption: ZAMA_BSC_CONFIG.verifyingContractAddressDecryption,
-    verifyingContractAddressInputVerification: ZAMA_BSC_CONFIG.verifyingContractAddressInputVerification,
-    chainId: ZAMA_BSC_CONFIG.chainId,
-    gatewayChainId: ZAMA_BSC_CONFIG.gatewayChainId,
-    network: ZAMA_BSC_CONFIG.rpcUrl,
-    relayerUrl: ZAMA_BSC_CONFIG.relayerUrl,
-  });
-  return cachedFheInstance as {
-    createEncryptedInput: (contractAddr: string, userAddr: string) => {
-      addBool: (v: boolean) => {
-        add64: (v: bigint) => {
-          add64: (v: bigint) => {
-            encrypt: () => Promise<{ handles: Uint8Array[]; inputProof: Uint8Array }>;
-          };
-        };
-      };
-    };
-  };
-}
 
 export async function POST(req: NextRequest) {
   try {
@@ -102,7 +65,7 @@ export async function POST(req: NextRequest) {
     }
 
     const t0 = Date.now();
-    const fhe = await getFheInstance();
+    const fhe = await getBscFheInstance();
     const enc = await fhe
       .createEncryptedInput(poolAddr, wallet.address)
       .addBool(isBuy)

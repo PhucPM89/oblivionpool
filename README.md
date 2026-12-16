@@ -1,15 +1,20 @@
-# OblivionPool v2.0 — Encrypted-Direction CoW Dark Pool & Hidden LP Engine on BNB Chain
+# OblivionPool v2.1 — Encrypted-Direction CoW Dark Pool & Hidden LP Engine on BNB Chain
 
 > **BNB Chain Privacy Hackathon — Track Zama (`FHEVM + OpenZeppelin ERC-7984`)**  
-> Multi-party Homomorphic CoW (Coincidence of Wants) Netting Dark Pool & Hidden LP Inventory Engine live on **BNB Smart Chain Testnet (Chain ID 97)**, natively paired with Zama's official **`cUSDCMock` (`ERC-7984`)**.
+> Multi-party Homomorphic CoW (Coincidence of Wants) Netting Dark Pool & Hidden LP Inventory Engine live on **BNB Smart Chain Testnet (Chain ID 97)**, natively paired with Zama's official **`cUSDCMock` (`ERC-7984`)** and **Exact-Match Source Verified on Sourcify & BscScan**.
 
 [![CI](https://github.com/PhucPM89/oblivionpool/actions/workflows/ci.yml/badge.svg)](https://github.com/PhucPM89/oblivionpool/actions/workflows/ci.yml)
 
 - **Live Web App (Vercel):** https://oblivionpool.vercel.app
-- **OblivionPool v2.0 (BSC Testnet):** [`0x4c693C46B29E162569460185FA2e719Fd78F6BEf`](https://testnet.bscscan.com/address/0x4c693C46B29E162569460185FA2e719Fd78F6BEf)
-- **cWBNB (`ERC-7984`, BSC Testnet):** [`0xfF6Bb51009f4Fbe5C503f1540cb8Cd4Da5D4D29f`](https://testnet.bscscan.com/address/0xfF6Bb51009f4Fbe5C503f1540cb8Cd4Da5D4D29f)
+- **OblivionPool v2.0 (BSC Testnet · Exact-Match Verified):** [`0x4c693C46B29E162569460185FA2e719Fd78F6BEf`](https://testnet.bscscan.com/address/0x4c693C46B29E162569460185FA2e719Fd78F6BEf) · [Sourcify Exact Match](https://repo.sourcify.dev/97/0x4c693C46B29E162569460185FA2e719Fd78F6BEf)
+- **cWBNB (`ERC-7984` · Exact-Match Verified):** [`0xfF6Bb51009f4Fbe5C503f1540cb8Cd4Da5D4D29f`](https://testnet.bscscan.com/address/0xfF6Bb51009f4Fbe5C503f1540cb8Cd4Da5D4D29f) · [Sourcify Exact Match](https://repo.sourcify.dev/97/0xfF6Bb51009f4Fbe5C503f1540cb8Cd4Da5D4D29f)
 - **Zama Official `cUSDCMock` (`ERC-7984`):** [`0xbD875FBC6048461f703691793049Da082CeF9e78`](https://testnet.bscscan.com/address/0xbD875FBC6048461f703691793049Da082CeF9e78)
 - **Zama KMS 1-Bit Finalization Proof (Batch #1):** [`0xd2947a66f5c57e8bd899cfb9501074e9ffed0c8dafbf39f123f7e3c95f367a7e`](https://testnet.bscscan.com/tx/0xd2947a66f5c57e8bd899cfb9501074e9ffed0c8dafbf39f123f7e3c95f367a7e)
+
+### Interactive Live Proof Capabilities on `https://oblivionpool.vercel.app` (Zero Wallet Required)
+1. **Live On-Chain MEV Forensic Diff (`/api/bsc/mev-forensics`):** Pulls raw BSC Testnet BUY vs SELL receipts live via JSON-RPC — proving `0` ERC-7984 transfer events emitted, identical calldata length & selector, `0.0037%` (12 gas) claim side-channel delta, and `50.0%` random coin-flip MEV classifier accuracy.
+2. **1-Click Live Blind Order & KMS Settlement Engine (`/api/bsc/blind-order` & `/api/bsc/settle-demo`):** Judges can submit real TFHE-encrypted blind orders AND trigger an end-to-end live multi-party CoW match + Zama KMS 1-bit `publicDecrypt` + `FHE.checkSignatures` on-chain finalization, opening the next batch synced with **Chainlink BNB/USD BSC Testnet (`0x2514895c72f50D8bd4B4F9b1110F0D6bD2c97526`)**.
+3. **Live Zama `BNB_ACL_HOST` Verification, EIP-712 `userDecrypt` & Custom Auditor Grant (`/api/bsc/acl-audit` & `/api/bsc/grant-audit`):** Verifies live `isAllowed()` permissions on `0x9Adac873Ae2f737AF011f0778305Cff0B220ac36`, runs live EIP-712 Zama KMS re-encryption of Hidden LP Inventory & Order #0 receipt, and lets any judge grant themselves a single-order compliance receipt (`Order #0 = true`, `Order #1 = false`).
 
 ---
 
