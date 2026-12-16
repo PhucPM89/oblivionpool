@@ -1109,12 +1109,14 @@ export default function OblivionDashboard() {
 
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div>
-                    <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                    <label htmlFor="order-size-wbnb" className="mb-1.5 block text-xs font-medium text-slate-300">
                       Order Size (cWBNB · 0.05 – 1.50)
                     </label>
                     <input
+                      id="order-size-wbnb"
+                      name="sizeWbnb"
                       type="number"
-                      step="0.05"
+                      step="0.01"
                       min="0.05"
                       max="1.5"
                       value={sizeWbnb}
@@ -1123,12 +1125,14 @@ export default function OblivionDashboard() {
                     />
                   </div>
                   <div>
-                    <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                    <label htmlFor="order-limit-usd" className="mb-1.5 block text-xs font-medium text-slate-300">
                       Encrypted Limit Price (USD · Batch Oracle = ${activeOracle})
                     </label>
                     <input
+                      id="order-limit-usd"
+                      name="limitUsd"
                       type="number"
-                      step="10"
+                      step="1"
                       min="100"
                       max="2000"
                       value={limitUsd}
@@ -1323,6 +1327,9 @@ export default function OblivionDashboard() {
                 </div>
                 <div className="mt-3 flex gap-2">
                   <input
+                    id="vault-lookup-addr"
+                    name="lookupAddr"
+                    aria-label="BSC Testnet address to inspect"
                     type="text"
                     value={lookupAddr}
                     onChange={(e) => setLookupAddr(e.target.value)}
@@ -1530,10 +1537,12 @@ export default function OblivionDashboard() {
 
               <form onSubmit={handleGrantAuditor} className="mt-4 space-y-3">
                 <div>
-                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                  <label htmlFor="auditor-evm-addr" className="mb-1.5 block text-xs font-medium text-slate-300">
                     Regulator / Compliance Auditor Address (EVM 0x…)
                   </label>
                   <input
+                    id="auditor-evm-addr"
+                    name="auditorInput"
                     type="text"
                     value={auditorInput}
                     onChange={(e) => setAuditorInput(e.target.value)}
