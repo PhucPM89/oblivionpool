@@ -337,7 +337,7 @@ const AUDIT_FIXES = [
     severity: "HIGH",
     title: "Constant-HCU Dust Floor & Zero-Fee Drain Immunity",
     detail:
-      "Enforced MIN_ORDER_QUOTE = 1,000 ($0.001 cUSDC) inside _computeBoundedQuote() replacing FHE.gt(safeQuoteMid, 0) with FHE.ge(safeQuoteMid, MIN_ORDER_QUOTE) — adding 0 extra sequential HCU depth while guaranteeing fee >= 1 on every executable fill.",
+      "Enforced MIN_ORDER_QUOTE = 10,000 ($0.01 cUSDC) inside _computeBoundedQuote() replacing FHE.gt(safeQuoteMid, 0) with FHE.ge(safeQuoteMid, MIN_ORDER_QUOTE) — adding 0 extra sequential HCU depth while guaranteeing fee >= 10 on every executable fill.",
     test: "Test #10 & #11 PASS — Dust orders clamped to 0 with 0 extra Zama FHEVM HCU depth",
   },
   {
@@ -371,6 +371,14 @@ const AUDIT_FIXES = [
     detail:
       "acceptLpTreasury() homomorphically re-randomizes both _lpInventoryQuote and _lpInventoryBase via FHE.add(x, 0) so the revoked old LP treasury loses live Zama KMS ACL access immediately.",
     test: "Test #15 PASS — Both LP handles change atomically on acceptLpTreasury()",
+  },
+  {
+    id: "#16",
+    severity: "HIGH",
+    title: "Zero-Discretion Direct Chainlink Pricing & Direction-Blind Analytics",
+    detail:
+      "openNextBatch() derives oraclePrice directly from on-chain Chainlink feedScaled (0% owner price discretion -> kills +-2% ping-pong) and grantBatchAnalyticsAccess() unlocks ONLY direction-blind totalFeeQuote (keeping matchedBase & netBaseImbalance sealed).",
+    test: "Test #16 PASS — Directional flow handles remain Zama ACL-sealed against analytics auditors",
   },
 ];
 
@@ -580,7 +588,7 @@ export default function OblivionDashboard() {
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-lg font-bold tracking-tight text-white">OblivionPool</h1>
                 <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                  v3.2 FHEVM
+                  v3.3 FHEVM
                 </span>
                 <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                   BSC Testnet · 97
@@ -704,8 +712,8 @@ export default function OblivionDashboard() {
               <span>Security Audit</span>
               <ShieldCheck className="h-4 w-4 text-emerald-400" />
             </div>
-            <div className="mt-1.5 text-2xl font-bold text-white">15 Fixes</div>
-            <div className="mt-1 text-[11px] text-emerald-300/80">15/15 Tests + Sourcify Verified</div>
+            <div className="mt-1.5 text-2xl font-bold text-white">16 Fixes</div>
+            <div className="mt-1 text-[11px] text-emerald-300/80">16/16 Tests + Sourcify Verified</div>
           </div>
         </section>
 
@@ -715,7 +723,7 @@ export default function OblivionDashboard() {
             { id: "arena" as TabKey, label: "MEV Forensics vs FHE Arena", icon: EyeOff },
             { id: "desk" as TabKey, label: "Live Blind Desk & 1-Click KMS Settle", icon: Zap },
             { id: "compliance" as TabKey, label: "Live Zama ACL & EIP-712 Decrypt", icon: Lock },
-            { id: "audit" as TabKey, label: "Confidentiality Matrix & 15-Fix Audit", icon: ShieldCheck },
+            { id: "audit" as TabKey, label: "Confidentiality Matrix & 16-Fix Audit", icon: ShieldCheck },
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -1781,7 +1789,7 @@ export default function OblivionDashboard() {
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="h-5 w-5 text-emerald-400" />
                   <h2 className="text-lg font-bold text-white">
-                    Red-Team Security Audit Log (15 Fixes Verified by 15/15 Adversarial FHEVM Hardhat Tests)
+                    Red-Team Security Audit Log (16 Fixes Verified by 16/16 Adversarial FHEVM Hardhat Tests)
                   </h2>
                 </div>
                 <span className="rounded-full border border-emerald-400/30 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-300">

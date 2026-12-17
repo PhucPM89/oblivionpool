@@ -14,24 +14,24 @@ export const ZAMA_BSC_CONFIG = {
   contracts: {
     usdcMock: "0xF468c93b4F9c5Fc72698d0674B7C5c61ceD124DC",
     cQuote_cUSDCMock: "0xbD875FBC6048461f703691793049Da082CeF9e78",
-    cBase_cWBNB: "0x4fB6E034490c4948fE1BdE3AB574980E5e152556",
-    oblivionPool: "0x5c327B32e467271ec215591240a6aB773Fe72D48",
+    cBase_cWBNB: "0x66D64d677297274FeD7611414e6C0F11d4B2d1D0",
+    oblivionPool: "0x440c567966F0a0644f67b1568cEaF07190608A08",
   },
   deployTxs: {
-    cWBNB: "0xb698bcea190540d5b38d688d68914cf02b7d265b81b3a2b198d017f49b0d6a4e",
-    oblivionPool: "0xd1257df05908fdcf2c4c34b9b386736223afd01155cb41eb8a996f5b23dd672c",
+    cWBNB: "0xe4b18dd31eaf1c5463f5161a64047f4d26ee1e46d3d186410c7b0adc18387738",
+    oblivionPool: "0x1686ff602f564e8f47ffbf619173138efdeef0cb97dd1abcd9780296d3a7abca",
   },
   verifiedBatch1Proof: {
-    traderB: "0xD8Ddebe7d8Ae702e02c0B21BF8e28e4Ac4f3B521",
-    wrapCusdcA: "0x0ea23d7ae0540b3753d6660b5b89e839a23c63454555518a80fb621dea0a5950",
-    lpAddQuote: "0x2a81b939efb53237006f8d801a895a47e6a70d358e53d44c524d75b55c1887d5",
-    submitBlindOrderA: "0x13784b8ac546316ac03b047c95dc46ad792324e3f397c0626988bdb659763200",
-    submitBlindOrderB: "0xcf150ee6a53ad632e787db93b529320c75781fea6752d0c0f5db1295a5af1361",
-    requestBatchSettlement: "0xd346c26e2a565cd688d4118c0c96b1fc952e2d32170810af1b710282087e99a8",
-    finalizeBatchSettlement: "0x3429b1aef90c490889dbcb3f70613d0ae05331d65f5b536325934bf5a75687fe",
-    claimOrderA: "0x5bca83b86d12b8f89409f47915383975ca50a5c6ee9c5789e38c0832c81a512f",
-    claimOrderB: "0x292b05440953dab1a914e2c2f7e2330ef03396abe183f59eba141c6ee14ed7de",
-    openBatch2: "0xeb6390f9e7d84b54cf254b75a932661aa9152bb4ad2acd4b3c24732864978678",
+    traderB: "0x2B8996f28a4BDa1887548C7A009907AA68c4FE7b",
+    wrapCusdcA: "0xc67da00a1c566f3b047412f2e5cc9c1e826231d9a80bbd3081ae1c4122a02485",
+    lpAddQuote: "0xf4742421a75366844c6a51f633a42a0d49af7c585fd5e43dee2beb54cae7aaa7",
+    submitBlindOrderA: "0x2974636cbf351a08d38d5539a0b945c7a0655587b89c91063db0cd1a4655a4a6",
+    submitBlindOrderB: "0x65cab04d92cc7ef642ff5bc189521885ad4a5ca8bc3d07dc854e5f962596b56c",
+    requestBatchSettlement: "0xfad6d526cb21b350936621e4f8d841828ce26d72460173cbf760c9b588c127a3",
+    finalizeBatchSettlement: "0xe55d302e4bdb56edf26136257b2379f096866c27c28d14e59890d15ad510cd91",
+    claimOrderA: "0x9fd4aba3c3934483ca4552f3ba422a9b9d4ea1c9bd377227842bee8813bcef73",
+    claimOrderB: "0x820363eb3a5fc3aab9c6db31f87740ae858078d535cb8cf75e66cbc8144de3bd",
+    openBatch2: "0x81c0efd032d117e781d6f4ea394e8a38d3fc6de513c85d402c298531c637dd3b",
   },
 } as const;
 
@@ -75,6 +75,7 @@ export const POOL_ABI = [
   "function depositBase(bytes32 encAmount, bytes inputProof) returns (bytes32)",
   "function grantOrderAuditAccess(uint256 batchId, uint256 orderIndex, address auditor)",
   "function grantTraderAuditAccess(address auditor)",
+  "event BlindOrderSubmitted(uint256 indexed batchId, uint256 indexed orderIndex, address indexed trader)",
 ] as const;
 
 export const STATE_LABELS = ["None", "Open", "PendingDecryption", "Settled", "Refunded"] as const;

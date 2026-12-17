@@ -526,4 +526,42 @@ describe("OblivionPool v2.0 — Hardened Encrypted-Direction CoW Dark Pool & Hid
     expect(qAfter).to.not.equal(qBefore, "Quote LP handle MUST be re-randomized on treasury handover");
     expect(bAfter).to.not.equal(bBefore, "Base LP handle MUST be re-randomized on treasury handover");
   });
+
+  it("16. [Round-4 HIGH-2 KILLED] grantBatchAnalyticsAccess unlocks ONLY direction-blind totalFeeQuote (matchedBase & netBaseImbalance stay sealed!)", async function () {
+    const { owner, whaleA, whaleB, auditor, pool, poolAddr } = await deployFixture();
+    // Submit 4 orders (meets MIN_ANALYTICS_K = 4)
+    for (let i = 0; i < 2; i++) {
+      const encA = await fhevm.createEncryptedInput(poolAddr, whaleA.address).addBool(true).add64(1_000_000n).add64(620_000_000n).encrypt();
+      await pool.connect(whaleA).submitBlindOrder(encA.handles[0], encA.handles[1], encA.handles[2], encA.inputProof);
+      const encB = await fhevm.createEncryptedInput(poolAddr, whaleB.address).addBool(false).add64(1_000_000n).add64(580_000_000n).encrypt();
+      await pool.connect(whaleB).submitBlindOrder(encB.handles[0], encB.handles[1], encB.handles[2], encB.inputProof);
+    }
+    await pool.connect(owner).requestBatchSettlement(1);
+    const meta = await pool.getBatchMeta(1);
+    const pubDec = await fhevm.publicDecrypt([meta.feasibleHandle]);
+    await pool.finalizeBatchSettlement(1, pubDec.clearValues[meta.feasibleHandle], pubDec.decryptionProof);
+
+    await pool.connect(owner).grantBatchAnalyticsAccess(1, auditor.address);
+    const [matchedH, netH, feeH] = await pool.getBatchEncryptedAnalytics(1);
+
+    // Direction-blind totalFeeQuote IS decryptable by auditor
+    const feeClear = await fhevm.userDecryptEuint(FhevmType.euint64, feeH, poolAddr, auditor);
+    expect(feeClear).to.be.greaterThan(0n);
+
+    // Directional flow handles (matchedBase & netBaseImbalance) MUST remain ACL-sealed against auditor!
+    let matchedFailed = false;
+    try {
+      await fhevm.userDecryptEuint(FhevmType.euint64, matchedH, poolAddr, auditor);
+    } catch {
+      matchedFailed = true;
+    }
+    let netFailed = false;
+    try {
+      await fhevm.userDecryptEuint(FhevmType.euint64, netH, poolAddr, auditor);
+    } catch {
+      netFailed = true;
+    }
+    expect(matchedFailed).to.equal(true, "matchedBase MUST stay sealed to prevent directional probe attacks!");
+    expect(netFailed).to.equal(true, "netBaseImbalance MUST stay sealed to prevent directional probe attacks!");
+  });
 });

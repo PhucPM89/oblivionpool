@@ -187,10 +187,10 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         lpTreasury = lpTreasury_;
         feeBps = feeBps_;
         lpMinFeeBps = feeBps_;
-        // Default LP-controlled price collar: [75%, 125%] of initial oracle price (adjustable ONLY by lpTreasury!)
-        uint64 floorPrice = uint64((uint128(initialOraclePrice_) * 75) / 100);
+        // Default LP-controlled emergency circuit-breaker collar: [50%, 200%] of initial oracle price (adjustable ONLY by lpTreasury!)
+        uint64 floorPrice = uint64((uint128(initialOraclePrice_) * 50) / 100);
         lpMinOraclePrice = floorPrice == 0 ? 1 : floorPrice;
-        uint128 ceilWide = (uint128(initialOraclePrice_) * 125) / 100;
+        uint128 ceilWide = (uint128(initialOraclePrice_) * 200) / 100;
         lpMaxOraclePrice = ceilWide > type(uint64).max ? type(uint64).max : uint64(ceilWide == 0 ? initialOraclePrice_ : ceilWide);
 
         _lpInventoryQuote = _initZero();
@@ -599,11 +599,10 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     // -------------------------------------------------------------------------
 
     function openNextBatch(uint64 newOraclePrice, uint64 durationSeconds) external onlyOwner returns (uint256) {
-        if (newOraclePrice == 0) revert InvalidPrice();
-        if (newOraclePrice < lpMinOraclePrice || newOraclePrice > lpMaxOraclePrice) {
-            revert OraclePriceOutOfLpCollar();
-        }
-        // Round-3 HIGH-1 FIX: When LP binds an on-chain Chainlink AggregatorV3 feed, enforce +-maxDeviationBps!
+        uint64 effectivePrice = newOraclePrice;
+        // Round-4 HIGH-1 FIX: When LP binds an on-chain Chainlink AggregatorV3 feed, derive
+        // `effectivePrice` DIRECTLY from Chainlink on-chain (ZERO owner price discretion -> kills
+        // +-2% ping-pong drain mathematically!). LP collar acts as an emergency flash-crash circuit breaker.
         if (address(priceFeed) != address(0)) {
             (, int256 answer, , uint256 updatedAt, ) = priceFeed.latestRoundData();
             if (answer <= 0 || updatedAt == 0 || block.timestamp > updatedAt + priceFeedMaxStaleness) {
@@ -613,11 +612,19 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
             uint256 feedScaled = dec >= 6
                 ? uint256(answer) / (10 ** (dec - 6))
                 : uint256(answer) * (10 ** (6 - dec));
-            uint256 minAllowed = (feedScaled * (BPS_DENOMINATOR - priceFeedMaxDeviationBps)) / BPS_DENOMINATOR;
-            uint256 maxAllowed = (feedScaled * (BPS_DENOMINATOR + priceFeedMaxDeviationBps)) / BPS_DENOMINATOR;
-            if (uint256(newOraclePrice) < minAllowed || uint256(newOraclePrice) > maxAllowed) {
-                revert OraclePriceOutOfChainlinkBand();
+            if (feedScaled == 0 || feedScaled > type(uint64).max) revert InvalidPrice();
+            if (newOraclePrice != 0) {
+                uint256 minAllowed = (feedScaled * (BPS_DENOMINATOR - priceFeedMaxDeviationBps)) / BPS_DENOMINATOR;
+                uint256 maxAllowed = (feedScaled * (BPS_DENOMINATOR + priceFeedMaxDeviationBps)) / BPS_DENOMINATOR;
+                if (uint256(newOraclePrice) < minAllowed || uint256(newOraclePrice) > maxAllowed) {
+                    revert OraclePriceOutOfChainlinkBand();
+                }
             }
+            effectivePrice = uint64(feedScaled);
+        }
+        if (effectivePrice == 0) revert InvalidPrice();
+        if (effectivePrice < lpMinOraclePrice || effectivePrice > lpMaxOraclePrice) {
+            revert OraclePriceOutOfLpCollar();
         }
         if (durationSeconds == 0 || durationSeconds > MAX_BATCH_DURATION) revert InvalidDuration();
         if (activePendingBatches != 0) revert PendingBatchesExist();
@@ -631,7 +638,7 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
                 revert BatchStillOpen();
             }
         }
-        return _openNewBatch(newOraclePrice, durationSeconds);
+        return _openNewBatch(effectivePrice, durationSeconds);
     }
 
     function setFeeBps(uint64 newFeeBps) external onlyOwner {
@@ -721,11 +728,11 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         if (auditor == address(0)) revert ZeroAddress();
         Batch storage b = _batches[batchId];
         if (b.state != BatchState.Settled) revert BatchNotFinalized();
-        // Round-3 HIGH-2 FIX: Require k-anonymity floor (MIN_ANALYTICS_K = 4) before disclosing aggregate CoW metrics,
-        // preventing single-order / 2-order probe de-anonymization of encrypted `ebool isBuy`!
+        // Round-3 HIGH-2 + Round-4 HIGH-2 FIX:
+        // 1. Enforce k-anonymity floor (MIN_ANALYTICS_K = 4)
+        // 2. Disclose ONLY direction-blind `totalFeeQuote` (NEVER `matchedBase` or `netBaseImbalance`),
+        //    so even a 1-probe + 2-dummy-order adversary leaks 0 bits of any victim's `ebool isBuy`!
         if (b.orderCount < MIN_ANALYTICS_K) revert InsufficientAnonymitySet();
-        FHE.allow(b.matchedBase, auditor);
-        FHE.allow(b.netBaseImbalance, auditor);
         FHE.allow(b.totalFeeQuote, auditor);
         emit BatchAuditGranted(batchId, auditor);
     }
