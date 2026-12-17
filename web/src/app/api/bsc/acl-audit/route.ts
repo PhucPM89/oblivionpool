@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { ethers } from "ethers";
 import { POOL_ABI, ZAMA_BSC_CONFIG } from "@/lib/oblivion";
@@ -8,6 +9,14 @@ export const maxDuration = 60;
 
 const ACL_ABI = ["function isAllowed(bytes32 handle, address account) view returns (bool)"];
 const MEV_ATTACKER_ADDR = "0x000000000000000000000000000000000000dEaD";
+let lastDecryptMs = 0;
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const ab = Buffer.from(a, "utf8");
+  const bb = Buffer.from(b, "utf8");
+  if (ab.length === 0 || ab.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ab, bb);
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -74,8 +83,8 @@ export async function GET(req: NextRequest) {
       //   AND even on 403 we return `aclProofs` so the live ACL matrix NEVER wipes out!
       const auditToken = (req.headers.get("x-lp-audit-token") || "").trim();
       const expectedToken = (process.env.LP_AUDIT_SECRET_TOKEN || "").trim();
-      const lpAuthorized = Boolean(expectedToken && auditToken === expectedToken);
-      if (wantsLpPlaintext && !lpAuthorized && decryptParam === "lp") {
+      const lpAuthorized = timingSafeEqualStr(auditToken, expectedToken);
+      if (wantsLpPlaintext && !lpAuthorized) {
         return NextResponse.json(
           {
             ok: false,
@@ -93,6 +102,26 @@ export async function GET(req: NextRequest) {
           { status: 403 }
         );
       }
+      const nowMs = Date.now();
+      if (nowMs - lastDecryptMs < 2_000) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "Rate limit: please wait 2 seconds between live Zama KMS decryptions.",
+            aclContract: ZAMA_BSC_CONFIG.aclContractAddress,
+            lpTreasury,
+            aclProofs: {
+              lpTreasuryOnLpInventory: Boolean(aclLpOnQuote),
+              mevAttackerOnLpInventory: Boolean(aclMevOnQuote),
+              traderAOnOrder0: Boolean(aclTraderAOnOrd0),
+              mevAttackerOnOrder0: Boolean(aclMevOnOrd0),
+              traderAOnTraderBOrder1: Boolean(aclTraderAOnOrd1),
+            },
+          },
+          { status: 429 }
+        );
+      }
+      lastDecryptMs = nowMs;
       const rawKey = (process.env.RELAYER_PRIVATE_KEY || process.env.DEPLOYER_PRIVATE_KEY || "").trim();
       if (!rawKey) {
         return NextResponse.json({ ok: false, error: "Relayer key not configured for EIP-712 decrypt." }, { status: 503 });

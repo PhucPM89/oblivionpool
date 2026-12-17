@@ -56,10 +56,25 @@ export async function POST(req: NextRequest) {
     const pool = new ethers.Contract(poolAddr, POOL_ABI, wallet);
 
     const curBatchId = Number(await pool.currentBatchId());
-    const meta = await pool.getBatchMeta(curBatchId);
+    const [meta, traderCount] = await Promise.all([
+      pool.getBatchMeta(curBatchId),
+      pool.traderOrdersInBatch(curBatchId, wallet.address),
+    ]);
     if (Number(meta.state) !== 1) {
       return NextResponse.json(
-        { ok: false, error: `Current Batch #${curBatchId} is not Open (state=${meta.state}).` },
+        { ok: false, error: `Current Batch #${curBatchId} is not Open (state=${meta.state}). Click '1-Click KMS Settle' to open the next batch.` },
+        { status: 409 }
+      );
+    }
+    if (Math.floor(Date.now() / 1000) > Number(meta.closesAt)) {
+      return NextResponse.json(
+        { ok: false, error: `Current Batch #${curBatchId} window has closed. Click '1-Click KMS Settle' to settle & roll over.` },
+        { status: 409 }
+      );
+    }
+    if (Number(meta.orderCount) >= 32 || Number(traderCount) >= 4) {
+      return NextResponse.json(
+        { ok: false, error: `Batch #${curBatchId} reached per-trader cap (${Number(traderCount)}/4) or batch limit (${Number(meta.orderCount)}/32). Click '1-Click KMS Settle' first!` },
         { status: 409 }
       );
     }

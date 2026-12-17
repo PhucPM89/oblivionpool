@@ -36,11 +36,33 @@ async function main() {
   const net = await provider.getNetwork();
   const bal = await provider.getBalance(deployer.address);
 
-  console.log("=== OblivionPool v2.0 — BSC Testnet Deployment ===");
+  console.log("=== OblivionPool v3.2 — BSC Testnet Deployment ===");
   console.log("Chain ID:", net.chainId.toString());
   console.log("Deployer:", deployer.address);
   console.log("Balance: ", ethers.formatEther(bal), "tBNB");
   if (net.chainId !== 97n) throw new Error(`Expected chainId 97, got ${net.chainId}`);
+
+  // Read live Chainlink BNB/USD feed on BSC Testnet so initial price & [75%, 125%] collar track live market!
+  const CHAINLINK_BNB_USD = "0x2514895c72f50D8bd4B4F9b1110F0D6bD2c97526";
+  let ORACLE_PRICE = 450_000_000n;
+  try {
+    const cl = new ethers.Contract(
+      CHAINLINK_BNB_USD,
+      [
+        "function decimals() view returns (uint8)",
+        "function latestRoundData() view returns (uint80,int256,uint256,uint256,uint80)",
+      ],
+      provider
+    );
+    const [rd, dec] = await Promise.all([cl.latestRoundData(), cl.decimals()]);
+    const scaled = Number(dec) >= 6 ? BigInt(rd[1]) / 10n ** BigInt(Number(dec) - 6) : BigInt(rd[1]) * 10n ** BigInt(6 - Number(dec));
+    if (scaled > 50_000_000n && scaled < 5_000_000_000n) {
+      ORACLE_PRICE = scaled;
+    }
+    console.log("Live Chainlink BNB/USD scaled (6 dec):", ORACLE_PRICE.toString(), `($${(Number(ORACLE_PRICE) / 1e6).toFixed(2)})`);
+  } catch (e) {
+    console.log("Chainlink fallback price used:", ORACLE_PRICE.toString());
+  }
 
   // 1. Deploy ConfidentialAsset (cWBNB)
   console.log("\n[1/2] Deploying ConfidentialAsset (cWBNB)...");
@@ -59,9 +81,8 @@ async function main() {
   const cWbnbAddr = await cWBNB.getAddress();
   console.log("  cWBNB deployed:", cWbnbAddr);
 
-  // 2. Deploy OblivionPool v2.0 paired with Zama's OFFICIAL cUSDCMock (ERC-7984)
-  console.log("\n[2/2] Deploying OblivionPool v2.0 (paired with Zama official cUSDCMock)...");
-  const ORACLE_PRICE = 600_000_000n; // $600.00 cUSDC / cWBNB
+  // 2. Deploy OblivionPool v3.2 paired with Zama's OFFICIAL cUSDCMock (ERC-7984)
+  console.log("\n[2/2] Deploying OblivionPool v3.2 (paired with Zama official cUSDCMock + Chainlink BNB/USD)...");
   const BATCH_DURATION = 3600n;
   const FEE_BPS = 10n; // 0.10%
 
@@ -80,7 +101,12 @@ async function main() {
   console.log("  tx sent:", poolTx.hash);
   await pool.waitForDeployment();
   const poolAddr = await pool.getAddress();
-  console.log("  OblivionPool v2.0 deployed:", poolAddr);
+  console.log("  OblivionPool v3.2 deployed:", poolAddr);
+
+  // Bind on-chain Chainlink BNB/USD price band (+-2.00%, 24h testnet staleness) via onlyLpTreasury!
+  const txFeed = await pool.setPriceFeed(CHAINLINK_BNB_USD, 200n, 86400n);
+  await txFeed.wait();
+  console.log("  Bound on-chain Chainlink BNB/USD priceFeed (+-2% band):", txFeed.hash);
 
   const outDir = path.join(REPO_ROOT, "deployments");
   fs.mkdirSync(outDir, { recursive: true });

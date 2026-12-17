@@ -31,10 +31,8 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-    const targetBatchId = Number(body?.batchId ?? 1);
-    if (!Number.isInteger(targetBatchId) || targetBatchId < 1) {
-      return NextResponse.json({ ok: false, error: "Invalid batchId." }, { status: 400 });
-    }
+    // Round-3 MED-1 FIX: Restrict public compliance demo grant strictly to verified demo Batch #1 Order #0
+    const targetBatchId = 1;
     lastGrantMs = now;
 
     const provider = new ethers.JsonRpcProvider(ZAMA_BSC_CONFIG.rpcUrl);

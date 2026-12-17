@@ -492,4 +492,38 @@ describe("OblivionPool v2.0 — Hardened Encrypted-Direction CoW Dark Pool & Hid
       pool.connect(whaleA).submitBlindOrder(enc5.handles[0], enc5.handles[1], enc5.handles[2], enc5.inputProof)
     ).to.be.revertedWithCustomError(pool, "TraderBatchLimitExceeded");
   });
+
+  it("14. [Round-3 HIGH-1 & HIGH-2 KILLED] LP minFeeBps floor blocks setFeeBps(0) & k-anonymity floor blocks 2-order analytics probe!", async function () {
+    const { owner, whaleA, whaleB, pool, poolAddr } = await deployFixture();
+    // Owner cannot zero LP fees below lpMinFeeBps (10 bps)!
+    await expect(pool.connect(owner).setFeeBps(0n)).to.be.revertedWithCustomError(pool, "InvalidFee");
+    // Only lpTreasury can adjust lpMinFeeBps
+    await expect(pool.connect(owner).setLpMinFeeBps(0n)).to.be.revertedWithCustomError(pool, "NotLpTreasury");
+
+    // Settle a 2-order batch (below MIN_ANALYTICS_K = 4)
+    const encA = await fhevm.createEncryptedInput(poolAddr, whaleA.address).addBool(true).add64(1_000_000n).add64(620_000_000n).encrypt();
+    await pool.connect(whaleA).submitBlindOrder(encA.handles[0], encA.handles[1], encA.handles[2], encA.inputProof);
+    const encB = await fhevm.createEncryptedInput(poolAddr, whaleB.address).addBool(false).add64(1_000_000n).add64(580_000_000n).encrypt();
+    await pool.connect(whaleB).submitBlindOrder(encB.handles[0], encB.handles[1], encB.handles[2], encB.inputProof);
+
+    await pool.connect(owner).requestBatchSettlement(1);
+    const meta = await pool.getBatchMeta(1);
+    const pubDec = await fhevm.publicDecrypt([meta.feasibleHandle]);
+    await pool.finalizeBatchSettlement(1, pubDec.clearValues[meta.feasibleHandle], pubDec.decryptionProof);
+
+    // Owner tries to de-anonymize 2-order batch via grantBatchAnalyticsAccess -> REVERTED with InsufficientAnonymitySet!
+    await expect(
+      pool.connect(owner).grantBatchAnalyticsAccess(1, owner.address)
+    ).to.be.revertedWithCustomError(pool, "InsufficientAnonymitySet");
+  });
+
+  it("15. [Round-3 MED-2 KILLED] acceptLpTreasury re-randomizes LP handles so old lpTreasury loses live Zama ACL access immediately!", async function () {
+    const { lp, whaleA, pool } = await deployFixture();
+    const [qBefore, bBefore] = await pool.getLpInventoryHandles();
+    await pool.connect(lp).proposeLpTreasury(whaleA.address);
+    await pool.connect(whaleA).acceptLpTreasury();
+    const [qAfter, bAfter] = await pool.getLpInventoryHandles();
+    expect(qAfter).to.not.equal(qBefore, "Quote LP handle MUST be re-randomized on treasury handover");
+    expect(bAfter).to.not.equal(bBefore, "Base LP handle MUST be re-randomized on treasury handover");
+  });
 });

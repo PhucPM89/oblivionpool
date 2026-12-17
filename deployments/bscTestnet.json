@@ -1,7 +1,7 @@
 {
   "network": "bscTestnet",
   "chainId": 97,
-  "deployedAt": "2026-12-17T15:58:57.095Z",
+  "deployedAt": "2026-12-17T19:59:23.435Z",
   "deployer": "0xC98302d93a5F851bC31aFC75877432774B9938fF",
   "lpTreasury": "0xC98302d93a5F851bC31aFC75877432774B9938fF",
   "zamaProtocol": {
@@ -22,46 +22,46 @@
   "contracts": {
     "usdcMock": "0xF468c93b4F9c5Fc72698d0674B7C5c61ceD124DC",
     "cQuote_cUSDCMock": "0xbD875FBC6048461f703691793049Da082CeF9e78",
-    "cBase_cWBNB": "0xB11F2be35f376075297366059Bc0D2825137a800",
-    "oblivionPool": "0x020742Df1e41da3473a7Ff99501b06D258C7743f"
+    "cBase_cWBNB": "0x4fB6E034490c4948fE1BdE3AB574980E5e152556",
+    "oblivionPool": "0x5c327B32e467271ec215591240a6aB773Fe72D48"
   },
   "deployTxs": {
-    "cWBNB": "0xb48aa48f99fa33a0405898b4810052d378aaebfcf961ea22e3da4b77a97f431e",
-    "oblivionPool": "0xf0b3fe2eeb7582abb5d4213ffa4b586a42220486716d082197dc47829acd2a77"
+    "cWBNB": "0xb698bcea190540d5b38d688d68914cf02b7d265b81b3a2b198d017f49b0d6a4e",
+    "oblivionPool": "0xd1257df05908fdcf2c4c34b9b386736223afd01155cb41eb8a996f5b23dd672c"
   },
   "initialParams": {
-    "oraclePrice": "600000000",
+    "oraclePrice": "443088535",
     "feeBps": "10",
     "batchDurationSeconds": "3600"
   },
   "liveE2E": {
-    "executedAt": "2026-12-17T16:02:56.159Z",
+    "executedAt": "2026-12-17T20:04:38.694Z",
     "traderA": "0xC98302d93a5F851bC31aFC75877432774B9938fF",
-    "traderB": "0xDc7705c32B2c5c3b027faC0e14614726F8EC14Bb",
+    "traderB": "0xD8Ddebe7d8Ae702e02c0B21BF8e28e4Ac4f3B521",
     "batchId": 1,
-    "oraclePrice": "600000000",
-    "orderA": "ENCRYPTED BUY 10.00 cWBNB (limit <= $620)",
-    "orderB": "ENCRYPTED SELL 9.00 cWBNB (limit >= $580)",
+    "oraclePrice": "443088535",
+    "orderA": "ENCRYPTED BUY 10.00 cWBNB (limit <= $473.09)",
+    "orderB": "ENCRYPTED SELL 9.00 cWBNB (limit >= $413.09)",
     "cowNettingEfficiency": "90.0% P2P Matched (9.00 cWBNB), 1.00 cWBNB absorbed by Hidden LP",
-    "feasibleHandle": "0x1b6ae7ee51c259695b825472c3bec9a40d5b509d1cff00000000000000610000",
+    "feasibleHandle": "0xcc02f2f559992994f8e37f076d72f475c1a6aaa6ddff00000000000000610000",
     "kmsDecryptedFeasibleBit": true,
     "kmsProofBytes": 456,
     "txs": {
-      "fundTraderB": "0xfea550a80630166062f1b22bd154031bdf1650f82399ba4f956389d2e8986787",
-      "mintUsdcA": "0xf37d002c44eefcabcadb72a9bd63d8da45fb468e864d801f09b313b1eef5df06",
-      "wrapCusdcA": "0x2b06f5affb7dd8e277866aa15109fec523502308f4bb1946ade4cbc09d06fffb",
-      "wrapCusdcB": "0x5c562966543171e42cde678c928e7c05067be83bc6f309df6999655172b1ba99",
-      "lpAddQuote": "0x531c175b26908eb9dd8bd57f47f3746781d27a8ec61a0a7ac127771668ed2c29",
-      "lpAddBase": "0xb4034d28e27d863bd2c3257a0e7662540318bba0040dfac4885a293308394693",
-      "depositQuoteA": "0x5ef49653492a0c9ced6b7b1947345d2ae9857aaa0d30a41d760d69cf032e9ef5",
-      "depositBaseB": "0x04521a71a33724bbca2fa47d6ac115a3c8d42e3f82baffbe901c97cff2f9b4fc",
-      "submitBlindOrderA": "0x074748307f7bbfeab078e5de19dfdf03060526b3699f77cf4cccb99a4babc5e2",
-      "submitBlindOrderB": "0x8897986eb373db95c36d24639676692dd0c9ff0336d9f19fd73dc759a911ad3f",
-      "requestBatchSettlement": "0xc6d08883d873e25cdbb0aff07b5bc7e8256dc5579c1a44472db056dc3a93194b",
-      "finalizeBatchSettlement": "0x4dbb3b5baad989a8b2c045f829d253c2e394e2d555a1b5b5a3ea09343085877c",
-      "claimOrderA": "0x49cd77bcd49b2656a7e16a9db52ce37648e183bb3091954f4bb41b4cf2f37927",
-      "claimOrderB": "0x1b98920761e8187d56cca48ff9e017da5bc2527bc69b6b5f4a7ac2a8233d11d0",
-      "openBatch2": "0x6ed0420c13153a6d544b7f6a75cc1a740ad9c9191a453dd7366e183f3f475ef6"
+      "fundTraderB": "0xcedc463628a4e82c8552fd7126db7a75b4158366cb2a848e6dc88095b721fe93",
+      "mintUsdcA": "0x2925dd29a7146b094e37c7dbdb0a7b08523866c3e8bf1db53fd6717375413ef2",
+      "wrapCusdcA": "0x0ea23d7ae0540b3753d6660b5b89e839a23c63454555518a80fb621dea0a5950",
+      "wrapCusdcB": "0x7cb586b71ad7bdd0a85263ea445171dd8d8d6ccaa8fcf767235120597b6968fe",
+      "lpAddQuote": "0x2a81b939efb53237006f8d801a895a47e6a70d358e53d44c524d75b55c1887d5",
+      "lpAddBase": "0x69ff35e56dfb7a8ad2cde221a86427c89549ba118d3433a4908421eeb2061a74",
+      "depositQuoteA": "0xd820a7f85e608b75024a5d4a3a5af9c7ea67d100704e0da0776fd7380015e91a",
+      "depositBaseB": "0xcd0720a16d9ea2c301a04b8b7f7a3e9e85f5a58dc1d10449044bd488d193de6e",
+      "submitBlindOrderA": "0x13784b8ac546316ac03b047c95dc46ad792324e3f397c0626988bdb659763200",
+      "submitBlindOrderB": "0xcf150ee6a53ad632e787db93b529320c75781fea6752d0c0f5db1295a5af1361",
+      "requestBatchSettlement": "0xd346c26e2a565cd688d4118c0c96b1fc952e2d32170810af1b710282087e99a8",
+      "finalizeBatchSettlement": "0x3429b1aef90c490889dbcb3f70613d0ae05331d65f5b536325934bf5a75687fe",
+      "claimOrderA": "0x5bca83b86d12b8f89409f47915383975ca50a5c6ee9c5789e38c0832c81a512f",
+      "claimOrderB": "0x292b05440953dab1a914e2c2f7e2330ef03396abe183f59eba141c6ee14ed7de",
+      "openBatch2": "0xeb6390f9e7d84b54cf254b75a932661aa9152bb4ad2acd4b3c24732864978678"
     }
   }
 }

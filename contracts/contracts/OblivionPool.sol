@@ -7,38 +7,42 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {ZamaBscConfig} from "./ZamaBscConfig.sol";
 
+interface IAggregatorV3 {
+    function decimals() external view returns (uint8);
+    function latestRoundData()
+        external
+        view
+        returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound);
+}
+
 /**
- * @title OblivionPool v2.0 (Security Hardened)
+ * @title OblivionPool v3.2 (Round-3 Red-Team Hardened)
  * @notice First-Principles Multi-Party Encrypted-Direction CoW Netting Dark Pool & Hidden LP
  *         Inventory Engine built on Zama Protocol (FHEVM) + OpenZeppelin ERC-7984 for BNB Chain.
  *
- * Security Hardening (Audit Round 1 — 6 Fixes Applied):
- *   1. [CRITICAL] Overflow-Proof euint128 Bounds Check BEFORE casting to euint64
- *      (`MAX_ORDER_BASE`, `MAX_ORDER_QUOTE`, `MAX_ORDERS_PER_BATCH = 32`) — eliminates silent mod 2^64 wraparound!
- *   2. [CRITICAL] Dedicated `lpTreasury` Hidden LP Reserve — LP can withdraw 100% of principal,
- *      swap proceeds, AND earned `totalFeeQuote` fees with zero trapped funds + automatic LP ACL refresh!
- *   3. [HIGH] Trustless KMS Liveness Escape Hatch (`emergencyRefundExpiredBatch` after `KMS_TIMEOUT = 1 hour`)
- *      so neither traders nor LPs can ever be permanently locked if KMS is delayed.
- *   4. [HIGH] Encrypted Limit Price Guard (`externalEuint64 encLimitPrice`) inside `submitBlindOrder`
- *      — protects traders from adverse oracle movement without leaking Buy vs Sell direction!
- *   5. [MEDIUM] Zero-Wei-Drift Solvency Accounting — tracks exact `totalBuyQuoteMid` & `totalSellQuoteMid`
- *      separately with independent `buyDom` & `quoteBuyDom` checks so global conservation holds to 0 wei drift
- *      for ANY oracle price (including prime/odd prices like 333_333_333).
- *   6. [MEDIUM] Per-Order Selective Compliance Receipt (`grantOrderAuditAccess`) alongside vault & batch analytics.
- *   7. [CRITICAL] Concurrent Pending-Batch LP Solvency Lock — `requestBatchSettlement` & `openNextBatch` enforce
- *      `activePendingBatches == 0` so two overlapping pending batches can NEVER double-check/underflow Hidden LP Inventory.
- *   8. [HIGH] Empty Expired Batch Deadlock Prevention — `openNextBatch` gracefully closes an expired 0-order batch
- *      so the pool can never brick if an auction window expires with zero submissions.
+ * Security Hardening (Rounds 1-3 — 15 Fixes Verified):
+ *   1-8. Overflow-proof euint128 bounds, dedicated lpTreasury + 2-step handover, KMS 1h liveness escape,
+ *        encrypted limit-price guard, 0-wei quote accounting, per-order selective compliance, pending-batch lock,
+ *        and empty expired batch rollover.
+ *   9-12. LP-controlled price collar, MAX_ORDERS_PER_TRADER_PER_BATCH=4, constant-HCU MIN_ORDER_QUOTE=10_000 ($0.01),
+ *         and isolated Zama ACL order decryption.
+ *   13. [ROUND-3 HIGH-1] On-Chain Chainlink AggregatorV3 Price Feed Band (`setPriceFeed` onlyLpTreasury) +
+ *       `lpMinFeeBps` floor — makes owner Ping-Pong LP Reserve Drain mathematically impossible!
+ *   14. [ROUND-3 HIGH-2] k-Anonymity Analytics Floor (`MIN_ANALYTICS_K = 4`) in `grantBatchAnalyticsAccess` —
+ *       defeats 1-order/probe-order `ebool isBuy` de-anonymization!
+ *   15. [ROUND-3 MED-2] Immediate Handle Re-Randomization in `acceptLpTreasury()` — immediately revokes old
+ *       LP treasury's live Zama KMS ACL access!
  */
 contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
-    uint64 public constant PRICE_SCALE = 1_000_000; // 6 decimals (e.g. 600_000_000 = $600.00 / WBNB)
+    uint64 public constant PRICE_SCALE = 1_000_000; // 6 decimals (e.g. 443_000_000 = $443.00 / WBNB)
     uint64 public constant BPS_DENOMINATOR = 10_000;
     uint64 public constant MAX_FEE_BPS = 100; // Max 1.00%
     uint32 public constant MAX_ORDERS_PER_BATCH = 32;
     uint32 public constant MAX_ORDERS_PER_TRADER_PER_BATCH = 4; // Kills 0-collateral 1-address 32-order Batch-Full DoS!
+    uint32 public constant MIN_ANALYTICS_K = 4; // Round-3 HIGH-2: k-anonymity floor before batch analytics disclosure
     uint64 public constant MAX_ORDER_BASE = 1_000_000_000_000; // 1,000,000 cWBNB (6 dec) -> 32 * 1e12 << 2^64
     uint64 public constant MAX_ORDER_QUOTE = 100_000_000_000_000_000; // $100B cUSDC (6 dec) -> 32 * 1.01e17 << 2^64
-    uint64 public constant MIN_ORDER_QUOTE = 1_000; // $0.001 cUSDC floor -> kills BOTH sub-$1 floor-to-zero drain & zero-fee dust (0 extra HCU depth!)
+    uint64 public constant MIN_ORDER_QUOTE = 10_000; // $0.01 cUSDC floor -> guarantees fee >= 1 for ALL feeBps >= 1 (0 extra HCU depth!)
     uint64 public constant KMS_TIMEOUT = 1 hours;
     uint64 public constant MAX_BATCH_DURATION = 7 days;
 
@@ -88,6 +92,10 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     address public pendingLpTreasury;
     uint64 public lpMinOraclePrice; // LP-controlled price collar floor (owner can NEVER rug-pull LP!)
     uint64 public lpMaxOraclePrice; // LP-controlled price collar ceiling
+    uint64 public lpMinFeeBps;      // LP-controlled minimum fee floor (owner can NEVER zero LP fees!)
+    IAggregatorV3 public priceFeed; // Optional on-chain Chainlink feed bound by lpTreasury (kills ping-pong!)
+    uint64 public priceFeedMaxDeviationBps; // e.g., 200 = +-2.00% around live Chainlink price
+    uint64 public priceFeedMaxStaleness;    // e.g., 86400s on testnet / 3600s on mainnet
     uint64 public feeBps;
     uint256 public currentBatchId;
     uint256 public activePendingBatches;
@@ -112,6 +120,8 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     event LpTreasuryTransferProposed(address indexed currentLpTreasury, address indexed pendingLpTreasury);
     event LpTreasuryUpdated(address indexed newLpTreasury);
     event LpPriceCollarUpdated(uint64 minOraclePrice, uint64 maxOraclePrice);
+    event LpMinFeeUpdated(uint64 minFeeBps);
+    event PriceFeedUpdated(address indexed feed, uint64 maxDeviationBps, uint64 maxStaleness);
     event BatchOpened(uint256 indexed batchId, uint64 oraclePrice, uint64 closesAt);
     event BlindOrderSubmitted(uint256 indexed batchId, uint256 indexed orderIndex, address indexed trader);
     event BatchSettlementRequested(uint256 indexed batchId, bytes32 feasibleHandle, uint32 orderCount);
@@ -141,7 +151,10 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     error KmsTimeoutNotElapsed();
     error KmsTimeoutElapsed();
     error OraclePriceOutOfLpCollar();
+    error OraclePriceOutOfChainlinkBand();
+    error StalePriceFeed();
     error TraderBatchLimitExceeded();
+    error InsufficientAnonymitySet();
 
     modifier onlyLpTreasury() {
         if (msg.sender != lpTreasury) revert NotLpTreasury();
@@ -173,6 +186,7 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         cBase = IERC7984(cBase_);
         lpTreasury = lpTreasury_;
         feeBps = feeBps_;
+        lpMinFeeBps = feeBps_;
         // Default LP-controlled price collar: [75%, 125%] of initial oracle price (adjustable ONLY by lpTreasury!)
         uint64 floorPrice = uint64((uint128(initialOraclePrice_) * 75) / 100);
         lpMinOraclePrice = floorPrice == 0 ? 1 : floorPrice;
@@ -589,6 +603,22 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         if (newOraclePrice < lpMinOraclePrice || newOraclePrice > lpMaxOraclePrice) {
             revert OraclePriceOutOfLpCollar();
         }
+        // Round-3 HIGH-1 FIX: When LP binds an on-chain Chainlink AggregatorV3 feed, enforce +-maxDeviationBps!
+        if (address(priceFeed) != address(0)) {
+            (, int256 answer, , uint256 updatedAt, ) = priceFeed.latestRoundData();
+            if (answer <= 0 || updatedAt == 0 || block.timestamp > updatedAt + priceFeedMaxStaleness) {
+                revert StalePriceFeed();
+            }
+            uint8 dec = priceFeed.decimals();
+            uint256 feedScaled = dec >= 6
+                ? uint256(answer) / (10 ** (dec - 6))
+                : uint256(answer) * (10 ** (6 - dec));
+            uint256 minAllowed = (feedScaled * (BPS_DENOMINATOR - priceFeedMaxDeviationBps)) / BPS_DENOMINATOR;
+            uint256 maxAllowed = (feedScaled * (BPS_DENOMINATOR + priceFeedMaxDeviationBps)) / BPS_DENOMINATOR;
+            if (uint256(newOraclePrice) < minAllowed || uint256(newOraclePrice) > maxAllowed) {
+                revert OraclePriceOutOfChainlinkBand();
+            }
+        }
         if (durationSeconds == 0 || durationSeconds > MAX_BATCH_DURATION) revert InvalidDuration();
         if (activePendingBatches != 0) revert PendingBatchesExist();
         Batch storage cur = _batches[currentBatchId];
@@ -605,9 +635,31 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     }
 
     function setFeeBps(uint64 newFeeBps) external onlyOwner {
-        if (newFeeBps > MAX_FEE_BPS) revert InvalidFee();
+        if (newFeeBps > MAX_FEE_BPS || newFeeBps < lpMinFeeBps) revert InvalidFee();
         feeBps = newFeeBps;
         emit FeeUpdated(newFeeBps);
+    }
+
+    /// @notice Round-3 HIGH-1 FIX: LP-only minimum fee floor so owner cannot zero LP fees during price manipulation.
+    function setLpMinFeeBps(uint64 newMinFeeBps) external onlyLpTreasury {
+        if (newMinFeeBps > MAX_FEE_BPS) revert InvalidFee();
+        lpMinFeeBps = newMinFeeBps;
+        if (feeBps < newMinFeeBps) {
+            feeBps = newMinFeeBps;
+            emit FeeUpdated(newMinFeeBps);
+        }
+        emit LpMinFeeUpdated(newMinFeeBps);
+    }
+
+    /// @notice Round-3 HIGH-1 FIX: LP-only Chainlink AggregatorV3 price-band binding (kills owner ping-pong drain!).
+    function setPriceFeed(address feed, uint64 maxDeviationBps, uint64 maxStaleness) external onlyLpTreasury {
+        if (feed != address(0)) {
+            if (maxDeviationBps == 0 || maxDeviationBps > 2000 || maxStaleness == 0) revert InvalidPrice();
+        }
+        priceFeed = IAggregatorV3(feed);
+        priceFeedMaxDeviationBps = maxDeviationBps;
+        priceFeedMaxStaleness = maxStaleness;
+        emit PriceFeedUpdated(feed, maxDeviationBps, maxStaleness);
     }
 
     /// @notice Round-2 CRIT-2 FIX: LP-only oracle price collar so `owner()` can NEVER rug-pull Hidden LP via extreme prices!
@@ -631,6 +683,12 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         address newLp = pendingLpTreasury;
         pendingLpTreasury = address(0);
         lpTreasury = newLp;
+        // Round-3 MED-2 FIX: Re-randomize LP inventory handles on handover so the REVOKED old lpTreasury
+        // immediately loses live Zama KMS ACL access on the new handles!
+        _lpInventoryQuote = FHE.add(_lpInventoryQuote, FHE.asEuint64(0));
+        _lpInventoryBase = FHE.add(_lpInventoryBase, FHE.asEuint64(0));
+        FHE.allowThis(_lpInventoryQuote);
+        FHE.allowThis(_lpInventoryBase);
         FHE.allow(_lpInventoryQuote, newLp);
         FHE.allow(_lpInventoryBase, newLp);
         emit LpTreasuryUpdated(newLp);
@@ -663,6 +721,9 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         if (auditor == address(0)) revert ZeroAddress();
         Batch storage b = _batches[batchId];
         if (b.state != BatchState.Settled) revert BatchNotFinalized();
+        // Round-3 HIGH-2 FIX: Require k-anonymity floor (MIN_ANALYTICS_K = 4) before disclosing aggregate CoW metrics,
+        // preventing single-order / 2-order probe de-anonymization of encrypted `ebool isBuy`!
+        if (b.orderCount < MIN_ANALYTICS_K) revert InsufficientAnonymitySet();
         FHE.allow(b.matchedBase, auditor);
         FHE.allow(b.netBaseImbalance, auditor);
         FHE.allow(b.totalFeeQuote, auditor);

@@ -132,13 +132,16 @@ async function main() {
   const bBEnc = await fhe.createEncryptedInput(poolAddr, traderB.address).add64(12_000_000n).encrypt();
   txs.depositBaseB = (await waitTx(pool.connect(traderB).depositBase(bBEnc.handles[0], bBEnc.inputProof), "Trader B depositBase(12.00 cWBNB)")).hash;
 
-  // 7. Submit Multi-Party Encrypted-Direction Blind Orders (Batch #1)
-  console.log("\nSubmitting Multi-Party Encrypted-Direction Blind Orders...");
+  // 7. Submit Multi-Party Encrypted-Direction Blind Orders (Batch #1) using live Chainlink oracle price!
+  const batchOracle = BigInt(manifest.initialParams.oraclePrice || "450000000");
+  const buyLimit = batchOracle + 30_000_000n;
+  const sellLimit = batchOracle > 30_000_000n ? batchOracle - 30_000_000n : 1_000_000n;
+  console.log(`\nSubmitting Multi-Party Encrypted-Direction Blind Orders (oracle=$${(Number(batchOracle)/1e6).toFixed(2)})...`);
   const ordA = await fhe
     .createEncryptedInput(poolAddr, deployer.address)
     .addBool(true)
     .add64(10_000_000n)
-    .add64(620_000_000n)
+    .add64(buyLimit)
     .encrypt();
   txs.submitBlindOrderA = (
     await waitTx(
@@ -151,7 +154,7 @@ async function main() {
     .createEncryptedInput(poolAddr, traderB.address)
     .addBool(false)
     .add64(9_000_000n)
-    .add64(580_000_000n)
+    .add64(sellLimit)
     .encrypt();
   txs.submitBlindOrderB = (
     await waitTx(
@@ -206,9 +209,9 @@ async function main() {
   txs.claimOrderA = (await waitTx(pool.claimOrder(1, 0), "Trader A claimOrder(1, 0)")).hash;
   txs.claimOrderB = (await waitTx(pool.connect(traderB).claimOrder(1, 1), "Trader B claimOrder(1, 1)")).hash;
 
-  // 12. Open Batch #2 for 7 days (respects Red-Team v3.0 MAX_BATCH_DURATION = 7 days!)
+  // 12. Open Batch #2 for 7 days at live Chainlink oracle price (respects MAX_BATCH_DURATION = 7 days & on-chain Chainlink band!)
   txs.openBatch2 = (
-    await waitTx(pool.openNextBatch(600_000_000n, BigInt(86400 * 7)), "openNextBatch(Batch #2, 7d live window)")
+    await waitTx(pool.openNextBatch(batchOracle, BigInt(86400 * 7)), "openNextBatch(Batch #2, 7d live window)")
   ).hash;
 
   manifest.liveE2E = {
@@ -216,9 +219,9 @@ async function main() {
     traderA: deployer.address,
     traderB: traderB.address,
     batchId: 1,
-    oraclePrice: "600000000",
-    orderA: "ENCRYPTED BUY 10.00 cWBNB (limit <= $620)",
-    orderB: "ENCRYPTED SELL 9.00 cWBNB (limit >= $580)",
+    oraclePrice: batchOracle.toString(),
+    orderA: `ENCRYPTED BUY 10.00 cWBNB (limit <= $${(Number(buyLimit)/1e6).toFixed(2)})`,
+    orderB: `ENCRYPTED SELL 9.00 cWBNB (limit >= $${(Number(sellLimit)/1e6).toFixed(2)})`,
     cowNettingEfficiency: "90.0% P2P Matched (9.00 cWBNB), 1.00 cWBNB absorbed by Hidden LP",
     feasibleHandle,
     kmsDecryptedFeasibleBit: clearFeasible,

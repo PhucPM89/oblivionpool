@@ -49,8 +49,44 @@ export async function POST() {
     const nowSec = Math.floor(Date.now() / 1000);
     const steps: Array<{ step: string; txHash?: string; url?: string; detail: string }> = [];
 
-    // Round-2 HIGH-3 FIX: Auto-recover expired PendingDecryption batch (> KMS_TIMEOUT) or expired 0-order Open batch!
-    if (Number(meta.state) === 2 && nowSec > Number(meta.settlementRequestedAt) + 3600) {
+    // Helper: compute live Chainlink BNB/USD price strictly clamped to [lpMinOraclePrice, lpMaxOraclePrice]
+    const getSafeNextOraclePrice = async (fallbackRaw: bigint): Promise<{ raw: bigint; usd: number }> => {
+      let raw = fallbackRaw;
+      try {
+        const cl = new ethers.Contract(CHAINLINK_BNB_USD_BSC_TESTNET, CHAINLINK_ABI, provider);
+        const [rd, dec] = await Promise.all([cl.latestRoundData(), cl.decimals()]);
+        const usd = Number(rd[1]) / 10 ** Number(dec);
+        if (usd > 50 && usd < 5000) {
+          raw = BigInt(Math.round(usd * 1_000_000));
+        }
+      } catch {}
+      try {
+        const [minC, maxC] = await Promise.all([poolOwner.lpMinOraclePrice(), poolOwner.lpMaxOraclePrice()]);
+        const minB = BigInt(minC);
+        const maxB = BigInt(maxC);
+        if (raw < minB) raw = minB;
+        if (raw > maxB) raw = maxB;
+      } catch {}
+      return { raw, usd: Number((Number(raw) / 1e6).toFixed(2)) };
+    };
+
+    // Round-3 HIGH-3 FIX: Complete 3-branch Auto-Recovery:
+    // (a) Settled (3) or Refunded (4) from permissionless finalize/refund -> open fresh batch cleanly!
+    // (b) Expired PendingDecryption (2) past KMS_TIMEOUT -> emergencyRefundExpiredBatch + open fresh batch!
+    // (c) Expired empty Open (1) batch -> rollover to fresh batch!
+    if (Number(meta.state) === 3 || Number(meta.state) === 4) {
+      const safe = await getSafeNextOraclePrice(BigInt(meta.oraclePrice));
+      const txNext = await poolOwner.openNextBatch(safe.raw, BigInt(7 * 86400));
+      await txNext.wait();
+      steps.push({
+        step: `0. Recovered Finalized Batch #${batchId} -> Opened New Batch`,
+        txHash: txNext.hash,
+        url: bscTxUrl(txNext.hash),
+        detail: `Synced live Chainlink price $${safe.usd.toFixed(2)} inside LP collar`,
+      });
+      batchId = Number(await poolOwner.currentBatchId());
+      meta = await poolOwner.getBatchMeta(batchId);
+    } else if (Number(meta.state) === 2 && nowSec > Number(meta.settlementRequestedAt) + 3600) {
       const txRef = await poolOwner.emergencyRefundExpiredBatch(batchId);
       await txRef.wait();
       steps.push({
@@ -59,18 +95,20 @@ export async function POST() {
         url: bscTxUrl(txRef.hash),
         detail: "Recovered timed-out PendingDecryption batch cleanly",
       });
-      const txNext = await poolOwner.openNextBatch(BigInt(meta.oraclePrice), 7 * 86400);
+      const safe = await getSafeNextOraclePrice(BigInt(meta.oraclePrice));
+      const txNext = await poolOwner.openNextBatch(safe.raw, BigInt(7 * 86400));
       await txNext.wait();
       batchId = Number(await poolOwner.currentBatchId());
       meta = await poolOwner.getBatchMeta(batchId);
     } else if (Number(meta.state) === 1 && Number(meta.orderCount) === 0 && nowSec > Number(meta.closesAt)) {
-      const txRoll = await poolOwner.openNextBatch(BigInt(meta.oraclePrice), 7 * 86400);
+      const safe = await getSafeNextOraclePrice(BigInt(meta.oraclePrice));
+      const txRoll = await poolOwner.openNextBatch(safe.raw, BigInt(7 * 86400));
       await txRoll.wait();
       steps.push({
         step: `0. Rolled Expired Empty Batch #${batchId}`,
         txHash: txRoll.hash,
         url: bscTxUrl(txRoll.hash),
-        detail: "Opened fresh live batch cleanly",
+        detail: `Opened fresh live batch at $${safe.usd.toFixed(2)}`,
       });
       batchId = Number(await poolOwner.currentBatchId());
       meta = await poolOwner.getBatchMeta(batchId);
@@ -103,9 +141,11 @@ export async function POST() {
         });
       }
 
-      // Add opposing Trader B blind SELL order ONLY if batch has remaining slots (< 32) and TRADER_B_PRIVATE_KEY is configured
+      // Add opposing Trader B blind SELL order ONLY if batch is still within window, < 32 total orders, and Trader B < 4 orders
       const updatedMeta = await poolOwner.getBatchMeta(batchId);
-      if (poolB && traderB && Number(updatedMeta.orderCount) < 32) {
+      const stillInWindow = Math.floor(Date.now() / 1000) <= Number(updatedMeta.closesAt);
+      const traderBOrders = traderB ? Number(await poolOwner.traderOrdersInBatch(batchId, traderB.address)) : 4;
+      if (poolB && traderB && stillInWindow && Number(updatedMeta.orderCount) < 32 && traderBOrders < 4) {
         const encB = await fhe
           .createEncryptedInput(poolAddr, traderB.address)
           .addBool(false)
@@ -211,20 +251,10 @@ export async function POST() {
       });
     }
 
-    // Open next batch synced with LIVE Chainlink BNB/USD BSC Testnet price!
-    let nextPriceRaw = oraclePriceRaw;
-    let nextPriceUsd = Number(oraclePriceRaw) / 1e6;
-    try {
-      const cl = new ethers.Contract(CHAINLINK_BNB_USD_BSC_TESTNET, CHAINLINK_ABI, provider);
-      const [rd, dec] = await Promise.all([cl.latestRoundData(), cl.decimals()]);
-      const usd = Number(rd[1]) / 10 ** Number(dec);
-      if (usd > 50 && usd < 5000) {
-        nextPriceRaw = BigInt(Math.round(usd * 1_000_000));
-        nextPriceUsd = Number((Number(nextPriceRaw) / 1e6).toFixed(2));
-      }
-    } catch {
-      // Keep previous oracle price if feed unreachable
-    }
+    // Open next batch synced with LIVE Chainlink BNB/USD BSC Testnet price strictly clamped inside LP collar!
+    const safeNext = await getSafeNextOraclePrice(oraclePriceRaw);
+    const nextPriceRaw = safeNext.raw;
+    const nextPriceUsd = safeNext.usd;
 
     const txOpen = await poolOwner.openNextBatch(nextPriceRaw, BigInt(86400 * 7));
     await txOpen.wait();

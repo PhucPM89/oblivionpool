@@ -345,8 +345,32 @@ const AUDIT_FIXES = [
     severity: "HIGH",
     title: "Two-Step LP Treasury Transfer & Strict Auditor ACL Isolation",
     detail:
-      "Added proposeLpTreasury/acceptLpTreasury two-step handshake, blocked burn/zero auditor grants, isolated Hidden LP Inventory EIP-712 decrypt behind LP-only token, and auto-recovered expired Pending/Open batches in settle-demo.",
-    test: "Test #8 & #9 PASS — 13/13 Adversarial FHEVM Hardhat Tests PASS",
+      "Added proposeLpTreasury/acceptLpTreasury two-step handshake, blocked burn/zero auditor grants, isolated Hidden LP Inventory EIP-712 decrypt behind LP-only token, and auto-recovered finalized/expired batches in settle-demo.",
+    test: "Test #8 & #9 PASS — Strict Zama ACL isolation verified live",
+  },
+  {
+    id: "#13",
+    severity: "HIGH",
+    title: "On-Chain Chainlink AggregatorV3 Price Band + LP Min-Fee Floor",
+    detail:
+      "LP binds Chainlink BNB/USD feed (+-2% band) directly on-chain via setPriceFeed() and locks lpMinFeeBps so owner() can NEVER ping-pong prices or zero fees to drain Hidden LP Inventory.",
+    test: "Test #14 PASS — setFeeBps(0) reverted with InvalidFee; owner cannot alter LP price feed",
+  },
+  {
+    id: "#14",
+    severity: "HIGH",
+    title: "k-Anonymity Batch Analytics Floor (MIN_ANALYTICS_K = 4)",
+    detail:
+      "grantBatchAnalyticsAccess() reverts with InsufficientAnonymitySet for batches with < 4 orders, defeating 1-order or 2-order probe de-anonymization of encrypted ebool isBuy direction.",
+    test: "Test #14 PASS — 2-order batch analytics probe rejected on-chain",
+  },
+  {
+    id: "#15",
+    severity: "MEDIUM",
+    title: "Immediate LP Handle Re-Randomization on Treasury Handover",
+    detail:
+      "acceptLpTreasury() homomorphically re-randomizes both _lpInventoryQuote and _lpInventoryBase via FHE.add(x, 0) so the revoked old LP treasury loses live Zama KMS ACL access immediately.",
+    test: "Test #15 PASS — Both LP handles change atomically on acceptLpTreasury()",
   },
 ];
 
@@ -556,7 +580,7 @@ export default function OblivionDashboard() {
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-lg font-bold tracking-tight text-white">OblivionPool</h1>
                 <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                  v3.1 FHEVM
+                  v3.2 FHEVM
                 </span>
                 <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                   BSC Testnet · 97
@@ -680,8 +704,8 @@ export default function OblivionDashboard() {
               <span>Security Audit</span>
               <ShieldCheck className="h-4 w-4 text-emerald-400" />
             </div>
-            <div className="mt-1.5 text-2xl font-bold text-white">12 Fixes</div>
-            <div className="mt-1 text-[11px] text-emerald-300/80">13/13 Tests + Sourcify Verified</div>
+            <div className="mt-1.5 text-2xl font-bold text-white">15 Fixes</div>
+            <div className="mt-1 text-[11px] text-emerald-300/80">15/15 Tests + Sourcify Verified</div>
           </div>
         </section>
 
@@ -691,7 +715,7 @@ export default function OblivionDashboard() {
             { id: "arena" as TabKey, label: "MEV Forensics vs FHE Arena", icon: EyeOff },
             { id: "desk" as TabKey, label: "Live Blind Desk & 1-Click KMS Settle", icon: Zap },
             { id: "compliance" as TabKey, label: "Live Zama ACL & EIP-712 Decrypt", icon: Lock },
-            { id: "audit" as TabKey, label: "Confidentiality Matrix & 12-Fix Audit", icon: ShieldCheck },
+            { id: "audit" as TabKey, label: "Confidentiality Matrix & 15-Fix Audit", icon: ShieldCheck },
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -1523,7 +1547,7 @@ export default function OblivionDashboard() {
                 ) : (
                   <>
                     <KeyRound className="h-4 w-4" />
-                    Run Live Zama EIP-712 User-Decrypt (LP Reserve + Order #0)
+                    Run Live Zama EIP-712 User-Decrypt (Batch #1 Order #0 Receipt)
                   </>
                 )}
               </button>
@@ -1546,16 +1570,36 @@ export default function OblivionDashboard() {
                   </div>
                   <div className="mt-3 grid gap-2 sm:grid-cols-2 font-mono">
                     <div className="rounded-lg bg-[#07080c]/90 p-3">
-                      <div className="text-[11px] text-slate-400">Hidden LP Inventory (Live Decrypted)</div>
-                      <div className="mt-1 text-base font-bold text-amber-300">
-                        ${aclData.decryptedLive.lpInventoryQuoteUsdc} cUSDC
+                      <div className="text-[11px] text-slate-400">
+                        {aclData.decryptedLive.lpInventoryQuoteUsdc.startsWith("SEALED")
+                          ? "Hidden LP Inventory (Protected — LP Session Only)"
+                          : "Hidden LP Inventory (Live Decrypted)"}
                       </div>
-                      <div className="text-sm font-bold text-cyan-300">
-                        {aclData.decryptedLive.lpInventoryBaseWbnb} cWBNB
-                      </div>
-                      <div className="mt-1 text-[10px] text-emerald-400">
-                        Live Zama KMS userDecrypt · includes accrued CoW LP fees
-                      </div>
+                      {aclData.decryptedLive.lpInventoryQuoteUsdc.startsWith("SEALED") ? (
+                        <>
+                          <div className="mt-1.5 text-sm font-bold text-amber-300">
+                            cUSDC: {aclData.decryptedLive.lpInventoryQuoteUsdc}
+                          </div>
+                          <div className="text-sm font-bold text-cyan-300">
+                            cWBNB: {aclData.decryptedLive.lpInventoryBaseWbnb}
+                          </div>
+                          <div className="mt-1 text-[10px] text-slate-400">
+                            LP reserve plaintext stays sealed on public demo (requires LP EIP-712 auth token)
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="mt-1 text-base font-bold text-amber-300">
+                            ${aclData.decryptedLive.lpInventoryQuoteUsdc} cUSDC
+                          </div>
+                          <div className="text-sm font-bold text-cyan-300">
+                            {aclData.decryptedLive.lpInventoryBaseWbnb} cWBNB
+                          </div>
+                          <div className="mt-1 text-[10px] text-emerald-400">
+                            Live Zama KMS userDecrypt · includes accrued CoW LP fees
+                          </div>
+                        </>
+                      )}
                     </div>
                     <div className="rounded-lg bg-[#07080c]/90 p-3">
                       <div className="text-[11px] text-slate-400">Batch #1 Order #0 Receipt (Decrypted)</div>
@@ -1737,7 +1781,7 @@ export default function OblivionDashboard() {
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="h-5 w-5 text-emerald-400" />
                   <h2 className="text-lg font-bold text-white">
-                    Red-Team Security Audit Log (12 Fixes Verified by 13/13 Adversarial FHEVM Hardhat Tests)
+                    Red-Team Security Audit Log (15 Fixes Verified by 15/15 Adversarial FHEVM Hardhat Tests)
                   </h2>
                 </div>
                 <span className="rounded-full border border-emerald-400/30 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-300">

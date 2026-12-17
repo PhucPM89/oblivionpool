@@ -1,15 +1,15 @@
-# OblivionPool v3.1 — Encrypted-Direction CoW Dark Pool & Hidden LP Engine on BNB Chain
+# OblivionPool v3.2 — Encrypted-Direction CoW Dark Pool & Hidden LP Engine on BNB Chain
 
 > **BNB Chain Privacy Hackathon — Track Zama (`FHEVM + OpenZeppelin ERC-7984`)**  
-> Red-Team Hardened Multi-Party Homomorphic CoW (Coincidence of Wants) Netting Dark Pool & Hidden LP Inventory Engine live on **BNB Smart Chain Testnet (Chain ID 97)**, natively paired with Zama's official **`cUSDCMock` (`ERC-7984`)** and **Exact-Match Source Verified on Sourcify**.
+> Red-Team Hardened Multi-Party Homomorphic CoW (Coincidence of Wants) Netting Dark Pool & Hidden LP Inventory Engine live on **BNB Smart Chain Testnet (Chain ID 97)**, natively paired with Zama's official **`cUSDCMock` (`ERC-7984`)**, on-chain **Chainlink BNB/USD (`AggregatorV3Interface`)**, and **Exact-Match Source Verified on Sourcify**.
 
 [![CI](https://github.com/PhucPM89/oblivionpool/actions/workflows/ci.yml/badge.svg)](https://github.com/PhucPM89/oblivionpool/actions/workflows/ci.yml)
 
 - **Live Web App (Vercel):** https://oblivionpool.vercel.app
-- **OblivionPool v3.1 (BSC Testnet · Exact-Match Verified):** [`0x020742Df1e41da3473a7Ff99501b06D258C7743f`](https://testnet.bscscan.com/address/0x020742Df1e41da3473a7Ff99501b06D258C7743f) · [Sourcify Exact Match](https://repo.sourcify.dev/97/0x020742Df1e41da3473a7Ff99501b06D258C7743f)
-- **cWBNB v3.1 (`ERC-7984` · Exact-Match Verified):** [`0xB11F2be35f376075297366059Bc0D2825137a800`](https://testnet.bscscan.com/address/0xB11F2be35f376075297366059Bc0D2825137a800) · [Sourcify Exact Match](https://repo.sourcify.dev/97/0xB11F2be35f376075297366059Bc0D2825137a800)
+- **OblivionPool v3.2 (BSC Testnet · Exact-Match Verified):** [`0x5c327B32e467271ec215591240a6aB773Fe72D48`](https://testnet.bscscan.com/address/0x5c327B32e467271ec215591240a6aB773Fe72D48) · [Sourcify Exact Match](https://repo.sourcify.dev/97/0x5c327B32e467271ec215591240a6aB773Fe72D48)
+- **cWBNB v3.2 (`ERC-7984` · Exact-Match Verified):** [`0x4fB6E034490c4948fE1BdE3AB574980E5e152556`](https://testnet.bscscan.com/address/0x4fB6E034490c4948fE1BdE3AB574980E5e152556) · [Sourcify Exact Match](https://repo.sourcify.dev/97/0x4fB6E034490c4948fE1BdE3AB574980E5e152556)
 - **Zama Official `cUSDCMock` (`ERC-7984`):** [`0xbD875FBC6048461f703691793049Da082CeF9e78`](https://testnet.bscscan.com/address/0xbD875FBC6048461f703691793049Da082CeF9e78)
-- **Zama KMS 1-Bit Finalization Proof (Batch #1):** [`0x4dbb3b5baad989a8b2c045f829d253c2e394e2d555a1b5b5a3ea09343085877c`](https://testnet.bscscan.com/tx/0x4dbb3b5baad989a8b2c045f829d253c2e394e2d555a1b5b5a3ea09343085877c)
+- **Zama KMS 1-Bit Finalization Proof (Batch #1):** [`0x3429b1aef90c490889dbcb3f70613d0ae05331d65f5b536325934bf5a75687fe`](https://testnet.bscscan.com/tx/0x3429b1aef90c490889dbcb3f70613d0ae05331d65f5b536325934bf5a75687fe)
 
 ### Interactive Live Proof Capabilities on `https://oblivionpool.vercel.app` (Zero Wallet Required)
 1. **Live On-Chain MEV Forensic Diff (`/api/bsc/mev-forensics`):** Pulls raw BSC Testnet BUY vs SELL receipts live via JSON-RPC — proving `0` ERC-7984 transfer events emitted, identical calldata length & selector, `0.0037%` (12 gas) claim side-channel delta, and `50.0%` random coin-flip MEV classifier accuracy.
@@ -66,20 +66,20 @@ All contracts & live Batch #1 CoW settlement transactions are verified on **BNB 
 
 | Component / Live Step | Address / Transaction Hash | BscScan Verification |
 | :--- | :--- | :--- |
-| **OblivionPool v3.1** | `0x020742Df1e41da3473a7Ff99501b06D258C7743f` | [View Contract](https://testnet.bscscan.com/address/0x020742Df1e41da3473a7Ff99501b06D258C7743f) |
-| **cWBNB v3.1 (`ERC-7984`)** | `0xB11F2be35f376075297366059Bc0D2825137a800` | [View Contract](https://testnet.bscscan.com/address/0xB11F2be35f376075297366059Bc0D2825137a800) |
+| **OblivionPool v3.2** | `0x5c327B32e467271ec215591240a6aB773Fe72D48` | [View Contract](https://testnet.bscscan.com/address/0x5c327B32e467271ec215591240a6aB773Fe72D48) |
+| **cWBNB v3.2 (`ERC-7984`)** | `0x4fB6E034490c4948fE1BdE3AB574980E5e152556` | [View Contract](https://testnet.bscscan.com/address/0x4fB6E034490c4948fE1BdE3AB574980E5e152556) |
 | **Zama Official `cUSDCMock`** | `0xbD875FBC6048461f703691793049Da082CeF9e78` | [View Contract](https://testnet.bscscan.com/address/0xbD875FBC6048461f703691793049Da082CeF9e78) |
-| Wrap `USDCMock -> cUSDCMock` | `0x2b06f5af...06fffb` | [View TX](https://testnet.bscscan.com/tx/0x2b06f5affb7dd8e277866aa15109fec523502308f4bb1946ade4cbc09d06fffb) |
-| Seed Hidden LP (`lpAddQuote`) | `0x531c175b...8ed2c29` | [View TX](https://testnet.bscscan.com/tx/0x531c175b26908eb9dd8bd57f47f3746781d27a8ec61a0a7ac127771668ed2c29) |
-| Trader A Blind Order (`ebool BUY`) | `0x07474830...babc5e2` | [View TX](https://testnet.bscscan.com/tx/0x074748307f7bbfeab078e5de19dfdf03060526b3699f77cf4cccb99a4babc5e2) |
-| Trader B Blind Order (`ebool SELL`) | `0x8897986e...911ad3f` | [View TX](https://testnet.bscscan.com/tx/0x8897986eb373db95c36d24639676692dd0c9ff0336d9f19fd73dc759a911ad3f) |
-| Homomorphic CoW + 1-Bit KMS Req | `0xc6d08883...a93194b` | [View TX](https://testnet.bscscan.com/tx/0xc6d08883d873e25cdbb0aff07b5bc7e8256dc5579c1a44472db056dc3a93194b) |
-| **Finalize via KMS `checkSignatures`** | `0x4dbb3b5b...085877c` (`456-byte KMS proof`) | [View TX](https://testnet.bscscan.com/tx/0x4dbb3b5baad989a8b2c045f829d253c2e394e2d555a1b5b5a3ea09343085877c) |
-| Trader A & B Encrypted Claims | `0x49cd77bc...f37927` / `0x1b989207...3d11d0` | [TX A](https://testnet.bscscan.com/tx/0x49cd77bcd49b2656a7e16a9db52ce37648e183bb3091954f4bb41b4cf2f37927) · [TX B](https://testnet.bscscan.com/tx/0x1b98920761e8187d56cca48ff9e017da5bc2527bc69b6b5f4a7ac2a8233d11d0) |
+| Wrap `USDCMock -> cUSDCMock` | `0x0ea23d7a...a5950` | [View TX](https://testnet.bscscan.com/tx/0x0ea23d7ae0540b3753d6660b5b89e839a23c63454555518a80fb621dea0a5950) |
+| Seed Hidden LP (`lpAddQuote`) | `0x2a81b939...1887d5` | [View TX](https://testnet.bscscan.com/tx/0x2a81b939efb53237006f8d801a895a47e6a70d358e53d44c524d75b55c1887d5) |
+| Trader A Blind Order (`ebool BUY`) | `0x13784b8a...9763200` | [View TX](https://testnet.bscscan.com/tx/0x13784b8ac546316ac03b047c95dc46ad792324e3f397c0626988bdb659763200) |
+| Trader B Blind Order (`ebool SELL`) | `0xcf150ee6...af1361` | [View TX](https://testnet.bscscan.com/tx/0xcf150ee6a53ad632e787db93b529320c75781fea6752d0c0f5db1295a5af1361) |
+| Homomorphic CoW + 1-Bit KMS Req | `0xd346c26e...87e99a8` | [View TX](https://testnet.bscscan.com/tx/0xd346c26e2a565cd688d4118c0c96b1fc952e2d32170810af1b710282087e99a8) |
+| **Finalize via KMS `checkSignatures`** | `0x3429b1ae...75687fe` (`456-byte KMS proof`) | [View TX](https://testnet.bscscan.com/tx/0x3429b1aef90c490889dbcb3f70613d0ae05331d65f5b536325934bf5a75687fe) |
+| Trader A & B Encrypted Claims | `0x5bca83b8...81a512f` / `0x292b0544...14ed7de` | [TX A](https://testnet.bscscan.com/tx/0x5bca83b86d12b8f89409f47915383975ca50a5c6ee9c5789e38c0832c81a512f) · [TX B](https://testnet.bscscan.com/tx/0x292b05440953dab1a914e2c2f7e2330ef03396abe183f59eba141c6ee14ed7de) |
 
 ---
 
-## Red-Team Security Audit (12 Hardened Fixes · 13/13 Adversarial FHEVM Tests PASS)
+## Red-Team Security Audit (15 Hardened Fixes · 15/15 Adversarial FHEVM Tests PASS)
 
 We audited `OblivionPool.sol` across 3 hostile red-team passes and verified every fix with adversarial FHEVM Hardhat tests:
 
@@ -100,7 +100,7 @@ We audited `OblivionPool.sol` across 3 hostile red-team passes and verified ever
 
 ## Quickstart & Independent Verification
 
-### 1. Run All 13 Adversarial FHEVM Smart Contract Tests
+### 1. Run All 15 Adversarial FHEVM Smart Contract Tests
 ```bash
 cd contracts
 npm install
