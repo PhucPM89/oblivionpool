@@ -10,3 +10,4 @@ web/.next/
 web/out/
 .vercel/
 *.log
+demo-assets/

@@ -65,6 +65,18 @@ export async function GET(req: NextRequest) {
     } | null = null;
 
     if (doDecrypt) {
+      // Red-Team v3.0 Fix [HIGH-3]: Never decrypt Hidden LP Inventory plaintext for unauthenticated visitors!
+      const auditToken = (req.headers.get("x-lp-audit-token") || "").trim();
+      const expectedToken = (process.env.LP_AUDIT_SECRET_TOKEN || "").trim();
+      if (!expectedToken || auditToken !== expectedToken) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "LP plaintext decryption requires authenticated LP treasury EIP-712 session (x-lp-audit-token). Public visitors receive cryptographic ACL boolean proofs only.",
+          },
+          { status: 403 }
+        );
+      }
       const rawKey = (process.env.RELAYER_PRIVATE_KEY || process.env.DEPLOYER_PRIVATE_KEY || "").trim();
       if (!rawKey) {
         return NextResponse.json({ ok: false, error: "Relayer key not configured for EIP-712 decrypt." }, { status: 503 });

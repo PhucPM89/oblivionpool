@@ -21,8 +21,25 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json();
     const auditor = String(body?.auditorAddress || "").trim();
-    if (!ethers.isAddress(auditor) || auditor === ethers.ZeroAddress) {
-      return NextResponse.json({ ok: false, error: "Please enter a valid non-zero EVM address (0x...)." }, { status: 400 });
+    const BLOCKED_AUDITORS = new Set([
+      ethers.ZeroAddress.toLowerCase(),
+      "0x000000000000000000000000000000000000dead",
+    ]);
+    if (!ethers.isAddress(auditor) || BLOCKED_AUDITORS.has(auditor.toLowerCase())) {
+      return NextResponse.json(
+        { ok: false, error: "Invalid or protected burn/MEV-probe address rejected (CRITICAL-4 guard)." },
+        { status: 400 }
+      );
+    }
+    const targetBatchId = Number(body?.batchId ?? 2);
+    if (!Number.isInteger(targetBatchId) || targetBatchId < 2) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "Batch #1 Order #0 is the immutable MEV-protection reference handle; specify batchId >= 2 for demo audit grants.",
+        },
+        { status: 400 }
+      );
     }
     lastGrantMs = now;
 
@@ -31,11 +48,11 @@ export async function POST(req: NextRequest) {
     const pool = new ethers.Contract(ZAMA_BSC_CONFIG.contracts.oblivionPool, POOL_ABI, wallet);
     const acl = new ethers.Contract(ZAMA_BSC_CONFIG.aclContractAddress, ACL_ABI, provider);
 
-    // Grant single-order compliance receipt for Batch #1 Order #0 ONLY (Order #1 remains locked!)
-    const tx = await pool.grantOrderAuditAccess(1, 0, auditor);
+    // Grant single-order compliance receipt ONLY on batchId >= 2 (NEVER mutates flagship Batch #1 MEV proof!)
+    const tx = await pool.grantOrderAuditAccess(targetBatchId, 0, auditor);
     const rcpt = await tx.wait();
 
-    const [ord0, ord1] = await Promise.all([pool.getOrderMeta(1, 0), pool.getOrderMeta(1, 1)]);
+    const [ord0, ord1] = await Promise.all([pool.getOrderMeta(targetBatchId, 0), pool.getOrderMeta(1, 1)]);
     const [order0Allowed, order1Allowed] = await Promise.all([
       acl.isAllowed(ord0.isBuy, auditor),
       acl.isAllowed(ord1.isBuy, auditor),

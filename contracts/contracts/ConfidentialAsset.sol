@@ -15,8 +15,11 @@ import {ZamaBscConfig} from "./ZamaBscConfig.sol";
  */
 contract ConfidentialAsset is ERC7984, ZamaBscConfig, Ownable {
     uint64 public immutable maxFaucetMint;
+    uint64 public constant FAUCET_COOLDOWN = 1 hours;
+    mapping(address => uint64) public lastFaucetAt;
 
     error FaucetAmountTooLarge(uint64 requested, uint64 maxAllowed);
+    error FaucetCooldownActive(uint64 nextAllowedAt);
 
     constructor(
         string memory name_,
@@ -28,11 +31,16 @@ contract ConfidentialAsset is ERC7984, ZamaBscConfig, Ownable {
         maxFaucetMint = maxFaucetMint_;
     }
 
-    /// @notice Testnet faucet minting confidential ERC-7984 balance directly to `msg.sender`.
+    /// @notice Rate-capped testnet faucet (1-hour per-address cooldown) minting ERC-7984 balance to `msg.sender`.
     function faucetMint(uint64 amount) external returns (euint64 minted) {
         if (amount == 0 || amount > maxFaucetMint) {
             revert FaucetAmountTooLarge(amount, maxFaucetMint);
         }
+        uint64 prev = lastFaucetAt[msg.sender];
+        if (prev != 0 && block.timestamp < prev + FAUCET_COOLDOWN) {
+            revert FaucetCooldownActive(prev + FAUCET_COOLDOWN);
+        }
+        lastFaucetAt[msg.sender] = uint64(block.timestamp);
         minted = _mint(msg.sender, FHE.asEuint64(amount));
     }
 

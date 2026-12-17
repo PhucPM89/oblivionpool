@@ -1,9 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import { ethers } from "ethers";
 
-dotenv.config({ path: path.resolve("d:/Hackathon-BNB-Zama/contracts/.env") });
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "../..");
+dotenv.config({ path: path.join(REPO_ROOT, "contracts/.env") });
 
 const ZAMA_BSC_TESTNET = {
   chainId: 97,
@@ -22,7 +25,7 @@ const ZAMA_BSC_TESTNET = {
 };
 
 function loadArtifact(contractPath, contractName) {
-  const full = path.resolve(`d:/Hackathon-BNB-Zama/contracts/artifacts/contracts/${contractPath}/${contractName}.json`);
+  const full = path.join(REPO_ROOT, "contracts/artifacts/contracts", contractPath, `${contractName}.json`);
   return JSON.parse(fs.readFileSync(full, "utf8"));
 }
 
@@ -79,7 +82,7 @@ async function main() {
   const poolAddr = await pool.getAddress();
   console.log("  OblivionPool v2.0 deployed:", poolAddr);
 
-  const outDir = path.resolve("d:/Hackathon-BNB-Zama/deployments");
+  const outDir = path.join(REPO_ROOT, "deployments");
   fs.mkdirSync(outDir, { recursive: true });
   const outPath = path.join(outDir, "bscTestnet.json");
 

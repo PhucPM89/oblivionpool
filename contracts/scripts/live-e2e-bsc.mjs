@@ -1,10 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import { ethers } from "ethers";
 import { createInstance } from "@zama-fhe/relayer-sdk/node";
 
-dotenv.config({ path: path.resolve("d:/Hackathon-BNB-Zama/contracts/.env") });
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "../..");
+dotenv.config({ path: path.join(REPO_ROOT, "contracts/.env") });
 
 const USDC_ABI = [
   "function mint(address to, uint256 amount) external",
@@ -20,7 +23,7 @@ const CUSDC_ABI = [
 ];
 
 function loadArtifact(contractPath, contractName) {
-  const full = path.resolve(`d:/Hackathon-BNB-Zama/contracts/artifacts/contracts/${contractPath}/${contractName}.json`);
+  const full = path.join(REPO_ROOT, "contracts/artifacts/contracts", contractPath, `${contractName}.json`);
   return JSON.parse(fs.readFileSync(full, "utf8"));
 }
 
@@ -37,16 +40,16 @@ async function waitTx(txPromise, label) {
 }
 
 async function main() {
-  const manifestPath = path.resolve("d:/Hackathon-BNB-Zama/deployments/bscTestnet.json");
+  const manifestPath = path.join(REPO_ROOT, "deployments/bscTestnet.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   const zama = manifest.zamaProtocol;
 
   const provider = new ethers.JsonRpcProvider(zama.rpcUrl);
   const deployer = new ethers.Wallet(process.env.DEPLOYER_PRIVATE_KEY, provider);
-  const traderB = new ethers.Wallet(
-    ethers.keccak256(ethers.toUtf8Bytes(`oblivionpool-trader-b-${deployer.address}`)),
-    provider
-  );
+  // Red-Team v3.0 Fix [CRITICAL-3]: Never derive Trader B private key from public address!
+  const traderB = process.env.TRADER_B_PRIVATE_KEY
+    ? new ethers.Wallet(process.env.TRADER_B_PRIVATE_KEY, provider)
+    : ethers.Wallet.createRandom().connect(provider);
 
   console.log("=== OblivionPool v2.0 — Live BSC Testnet + Zama KMS E2E Proof ===");
   console.log("Deployer / LP / Trader A:", deployer.address);
@@ -203,9 +206,9 @@ async function main() {
   txs.claimOrderA = (await waitTx(pool.claimOrder(1, 0), "Trader A claimOrder(1, 0)")).hash;
   txs.claimOrderB = (await waitTx(pool.connect(traderB).claimOrder(1, 1), "Trader B claimOrder(1, 1)")).hash;
 
-  // 12. Open Batch #2 for 30 days so judges can submit live blind orders anytime!
+  // 12. Open Batch #2 for 7 days (respects Red-Team v3.0 MAX_BATCH_DURATION = 7 days!)
   txs.openBatch2 = (
-    await waitTx(pool.openNextBatch(600_000_000n, BigInt(86400 * 30)), "openNextBatch(Batch #2, 30d live window)")
+    await waitTx(pool.openNextBatch(600_000_000n, BigInt(86400 * 7)), "openNextBatch(Batch #2, 7d live window)")
   ).hash;
 
   manifest.liveE2E = {

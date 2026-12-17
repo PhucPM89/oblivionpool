@@ -606,12 +606,12 @@ export default function OblivionDashboard() {
               <Fingerprint className="h-4 w-4 text-cyan-400" />
             </div>
             <div className="mt-1.5 text-2xl font-bold text-cyan-300">
-              {forensics?.forensics ? `${forensics.forensics.comparison.claimGasDeltaPct}%` : "0.0037%"}
+              {forensics?.forensics ? `${forensics.forensics.comparison.claimGasDeltaPct}%` : "…"}
             </div>
             <div className="mt-1 text-[11px] text-slate-500">
               {forensics?.forensics
                 ? `Only ${forensics.forensics.comparison.claimGasDiff} gas BUY vs SELL diff`
-                : "Constant-time FHE.select execution"}
+                : "Loading live BSC receipt forensics…"}
             </div>
           </div>
 
@@ -832,7 +832,9 @@ export default function OblivionDashboard() {
                   <div className="flex items-center justify-between gap-2 pt-1">
                     <span className="text-slate-400">Zama ACL for MEV Bot</span>
                     <span className="font-semibold text-rose-400">
-                      isAllowed() == {aclData?.aclProofs ? String(aclData.aclProofs.mevAttackerOnOrder0).toUpperCase() : "FALSE"}
+                      {aclData?.aclProofs
+                        ? `isAllowed() == ${String(aclData.aclProofs.mevAttackerOnOrder0).toUpperCase()}`
+                        : "Checking live Zama ACL…"}
                     </span>
                   </div>
                 </div>
@@ -1425,23 +1427,23 @@ export default function OblivionDashboard() {
                 {[
                   {
                     label: "LP Treasury -> Hidden LP Inventory Handle",
-                    allowed: aclData?.aclProofs?.lpTreasuryOnLpInventory ?? true,
+                    allowed: aclData?.aclProofs ? aclData.aclProofs.lpTreasuryOnLpInventory : null,
                   },
                   {
                     label: "MEV Bot (0x...dEaD) -> Hidden LP Inventory",
-                    allowed: aclData?.aclProofs?.mevAttackerOnLpInventory ?? false,
+                    allowed: aclData?.aclProofs ? aclData.aclProofs.mevAttackerOnLpInventory : null,
                   },
                   {
                     label: "Trader A -> Own Batch #1 Order #0 (ebool isBuy)",
-                    allowed: aclData?.aclProofs?.traderAOnOrder0 ?? true,
+                    allowed: aclData?.aclProofs ? aclData.aclProofs.traderAOnOrder0 : null,
                   },
                   {
                     label: "MEV Bot (0x...dEaD) -> Batch #1 Order #0",
-                    allowed: aclData?.aclProofs?.mevAttackerOnOrder0 ?? false,
+                    allowed: aclData?.aclProofs ? aclData.aclProofs.mevAttackerOnOrder0 : null,
                   },
                   {
                     label: "Trader A -> Trader B's Order #1 (Cross-Party Isolation)",
-                    allowed: aclData?.aclProofs?.traderAOnTraderBOrder1 ?? false,
+                    allowed: aclData?.aclProofs ? aclData.aclProofs.traderAOnTraderBOrder1 : null,
                   },
                 ].map((row) => (
                   <div
@@ -1451,12 +1453,18 @@ export default function OblivionDashboard() {
                     <span className="text-slate-300">{row.label}</span>
                     <span
                       className={`rounded px-2 py-0.5 text-[11px] font-bold ${
-                        row.allowed
-                          ? "bg-emerald-500/20 text-emerald-300"
-                          : "bg-rose-500/20 text-rose-300"
+                        row.allowed === null
+                          ? "bg-slate-800 text-slate-400"
+                          : row.allowed
+                            ? "bg-emerald-500/20 text-emerald-300"
+                            : "bg-rose-500/20 text-rose-300"
                       }`}
                     >
-                      {row.allowed ? "ALLOWED (true)" : "BLOCKED (false)"}
+                      {row.allowed === null
+                        ? "LOADING…"
+                        : row.allowed
+                          ? "ALLOWED (true)"
+                          : "BLOCKED (false)"}
                     </span>
                   </div>
                 ))}
@@ -1500,7 +1508,7 @@ export default function OblivionDashboard() {
                         {aclData.decryptedLive.lpInventoryBaseWbnb} cWBNB
                       </div>
                       <div className="mt-1 text-[10px] text-emerald-400">
-                        Includes +$11.40 earned CoW LP fees!
+                        Live Zama KMS userDecrypt · includes accrued CoW LP fees
                       </div>
                     </div>
                     <div className="rounded-lg bg-[#07080c]/90 p-3">

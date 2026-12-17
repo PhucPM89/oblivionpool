@@ -36,14 +36,13 @@ export async function POST() {
 
     const provider = new ethers.JsonRpcProvider(ZAMA_BSC_CONFIG.rpcUrl);
     const ownerWallet = new ethers.Wallet(rawKey, provider);
-    const traderB = new ethers.Wallet(
-      ethers.keccak256(ethers.toUtf8Bytes(`oblivionpool-trader-b-${ownerWallet.address}`)),
-      provider
-    );
+    // Red-Team v3.0 Fix [CRITICAL-3]: NEVER derive Trader B key deterministically from public address!
+    const traderBKey = (process.env.TRADER_B_PRIVATE_KEY || "").trim();
+    const traderB = traderBKey ? new ethers.Wallet(traderBKey, provider) : null;
 
     const poolAddr = ZAMA_BSC_CONFIG.contracts.oblivionPool;
     const poolOwner = new ethers.Contract(poolAddr, POOL_ABI, ownerWallet);
-    const poolB = new ethers.Contract(poolAddr, POOL_ABI, traderB);
+    const poolB = traderB ? new ethers.Contract(poolAddr, POOL_ABI, traderB) : null;
 
     const batchId = Number(await poolOwner.currentBatchId());
     let meta = await poolOwner.getBatchMeta(batchId);
@@ -75,26 +74,29 @@ export async function POST() {
         });
       }
 
-      // Add opposing Trader B blind SELL order for real multi-party CoW netting
-      const encB = await fhe
-        .createEncryptedInput(poolAddr, traderB.address)
-        .addBool(false)
-        .add64(200_000n) // 0.20 cWBNB SELL
-        .add64(oraclePriceRaw > 50_000_000n ? oraclePriceRaw - 50_000_000n : 1_000_000n)
-        .encrypt();
-      const txB = await poolB.submitBlindOrder(
-        ethers.hexlify(encB.handles[0]),
-        ethers.hexlify(encB.handles[1]),
-        ethers.hexlify(encB.handles[2]),
-        ethers.hexlify(encB.inputProof)
-      );
-      await txB.wait();
-      steps.push({
-        step: "1. Counterparty Trader B Blind Order (SELL 0.20 cWBNB)",
-        txHash: txB.hash,
-        url: bscTxUrl(txB.hash),
-        detail: "Opposing encrypted ebool=false order enables live multi-party CoW netting",
-      });
+      // Add opposing Trader B blind SELL order ONLY if batch has remaining slots (< 32) and TRADER_B_PRIVATE_KEY is configured
+      const updatedMeta = await poolOwner.getBatchMeta(batchId);
+      if (poolB && traderB && Number(updatedMeta.orderCount) < 32) {
+        const encB = await fhe
+          .createEncryptedInput(poolAddr, traderB.address)
+          .addBool(false)
+          .add64(200_000n) // 0.20 cWBNB SELL
+          .add64(oraclePriceRaw > 50_000_000n ? oraclePriceRaw - 50_000_000n : 1_000_000n)
+          .encrypt();
+        const txB = await poolB.submitBlindOrder(
+          ethers.hexlify(encB.handles[0]),
+          ethers.hexlify(encB.handles[1]),
+          ethers.hexlify(encB.handles[2]),
+          ethers.hexlify(encB.inputProof)
+        );
+        await txB.wait();
+        steps.push({
+          step: "1. Counterparty Trader B Blind Order (SELL 0.20 cWBNB)",
+          txHash: txB.hash,
+          url: bscTxUrl(txB.hash),
+          detail: "Opposing encrypted ebool=false order enables live multi-party CoW netting",
+        });
+      }
 
       const txReq = await poolOwner.requestBatchSettlement(batchId);
       await txReq.wait();
@@ -167,7 +169,7 @@ export async function POST() {
         const txC = await poolOwner.claimOrder(batchId, i);
         await txC.wait();
         claimedCount++;
-      } else if (addr === traderB.address.toLowerCase()) {
+      } else if (traderB && poolB && addr === traderB.address.toLowerCase()) {
         const txC = await poolB.claimOrder(batchId, i);
         await txC.wait();
         claimedCount++;
@@ -195,7 +197,7 @@ export async function POST() {
       // Keep previous oracle price if feed unreachable
     }
 
-    const txOpen = await poolOwner.openNextBatch(nextPriceRaw, BigInt(86400 * 30));
+    const txOpen = await poolOwner.openNextBatch(nextPriceRaw, BigInt(86400 * 7));
     await txOpen.wait();
     const newBatchId = Number(await poolOwner.currentBatchId());
     steps.push({

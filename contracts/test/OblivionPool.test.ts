@@ -344,4 +344,103 @@ describe("OblivionPool v2.0 — Hardened Encrypted-Direction CoW Dark Pool & Hid
     expect(await pool.currentBatchId()).to.equal(2n);
     expect((await pool.getBatchMeta(2)).state).to.equal(1n); // Open
   });
+
+  it("8. [Red-Team v3.0 CRITICAL-1] Owner CANNOT hijack or decrypt LP Inventory via proposeLpTreasury / grantLpInventoryAuditAccess", async function () {
+    const { owner, lp, whaleA, pool } = await deployFixture();
+
+    await expect(pool.connect(owner).proposeLpTreasury(owner.address)).to.be.revertedWithCustomError(
+      pool,
+      "NotLpTreasury"
+    );
+    await expect(pool.connect(owner).grantLpInventoryAuditAccess(owner.address)).to.be.revertedWithCustomError(
+      pool,
+      "NotLpTreasury"
+    );
+
+    // 2-step transfer strictly controlled by LP
+    await pool.connect(lp).proposeLpTreasury(whaleA.address);
+    await expect(pool.connect(owner).acceptLpTreasury()).to.be.revertedWithCustomError(
+      pool,
+      "NotPendingLpTreasury"
+    );
+    await pool.connect(whaleA).acceptLpTreasury();
+    expect(await pool.lpTreasury()).to.equal(whaleA.address);
+  });
+
+  it("9. [Red-Team v3.0 CRITICAL-2] Sub-$1.00 floor-to-zero BUY drain is IMPOSSIBLE (0-balance attacker receives 0 cBase)", async function () {
+    const { owner, lp, pool, poolAddr } = await deployFixture();
+    const signers = await ethers.getSigners();
+    const zeroBalAttacker = signers[4];
+
+    // Roll Batch 1 empty and open Batch 2 at sub-$1.00 price ($0.001 = 1_000)
+    await ethers.provider.send("evm_increaseTime", [3605]);
+    await ethers.provider.send("evm_mine", []);
+    await pool.connect(owner).openNextBatch(1_000n, 300n);
+
+    // Zero-balance attacker submits BUY rawBase=999 (used to floor wideQuote=0 and steal 999 cBase!)
+    const enc = await fhevm
+      .createEncryptedInput(poolAddr, zeroBalAttacker.address)
+      .addBool(true)
+      .add64(999n)
+      .add64(2_000n)
+      .encrypt();
+    await pool
+      .connect(zeroBalAttacker)
+      .submitBlindOrder(enc.handles[0], enc.handles[1], enc.handles[2], enc.inputProof);
+
+    await pool.connect(owner).requestBatchSettlement(2);
+    const meta = await pool.getBatchMeta(2);
+    const pubDec = await fhevm.publicDecrypt([meta.feasibleHandle]);
+    await pool.finalizeBatchSettlement(2, true, pubDec.decryptionProof);
+    await pool.connect(zeroBalAttacker).claimOrder(2, 0);
+
+    const [, atkBaseH] = await pool.getVaultBalances(zeroBalAttacker.address);
+    const atkBase = await fhevm.userDecryptEuint(FhevmType.euint64, atkBaseH, poolAddr, zeroBalAttacker);
+    expect(atkBase).to.equal(0n, "0-balance attacker MUST receive 0 cBase even on sub-$1.00 pair!");
+
+    const [, lpBaseH] = await pool.getLpInventoryHandles();
+    const lpBase = await fhevm.userDecryptEuint(FhevmType.euint64, lpBaseH, poolAddr, lp);
+    expect(lpBase).to.equal(5_000_000n, "LP base inventory MUST be 100% untouched");
+  });
+
+  it("10. [Red-Team v3.0 HIGH-2] Post-KMS_TIMEOUT finalizeBatchSettlement reverts (kills free option) & MAX_BATCH_DURATION enforced", async function () {
+    const { owner, whaleA, pool, poolAddr } = await deployFixture();
+
+    await expect(
+      pool.connect(owner).openNextBatch(600_000_000n, 30n * 24n * 3600n)
+    ).to.be.revertedWithCustomError(pool, "InvalidDuration");
+
+    const ord = await fhevm
+      .createEncryptedInput(poolAddr, whaleA.address)
+      .addBool(true)
+      .add64(1_000_000n)
+      .add64(650_000_000n)
+      .encrypt();
+    await pool.connect(whaleA).submitBlindOrder(ord.handles[0], ord.handles[1], ord.handles[2], ord.inputProof);
+    await pool.connect(owner).requestBatchSettlement(1);
+
+    const meta = await pool.getBatchMeta(1);
+    const pubDec = await fhevm.publicDecrypt([meta.feasibleHandle]);
+
+    // Advance past KMS_TIMEOUT (1 hour) -> finalize MUST revert KmsTimeoutElapsed!
+    await ethers.provider.send("evm_increaseTime", [3605]);
+    await ethers.provider.send("evm_mine", []);
+
+    await expect(
+      pool.finalizeBatchSettlement(1, true, pubDec.decryptionProof)
+    ).to.be.revertedWithCustomError(pool, "KmsTimeoutElapsed");
+
+    // Emergency refund still works cleanly!
+    await pool.emergencyRefundExpiredBatch(1);
+    expect((await pool.getBatchMeta(1)).state).to.equal(4n);
+  });
+
+  it("11. [Red-Team v3.0 MEDIUM-1] ConfidentialAsset faucetMint enforces 1-hour per-address cooldown", async function () {
+    const { whaleA, cWBNB } = await deployFixture();
+    await cWBNB.connect(whaleA).faucetMint(1_000_000n);
+    await expect(cWBNB.connect(whaleA).faucetMint(1_000_000n)).to.be.revertedWithCustomError(
+      cWBNB,
+      "FaucetCooldownActive"
+    );
+  });
 });

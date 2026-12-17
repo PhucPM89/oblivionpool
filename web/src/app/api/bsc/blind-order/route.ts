@@ -82,8 +82,17 @@ export async function POST(req: NextRequest) {
     const tx = await pool.submitBlindOrder(hIsBuy, hBase, hLimit, proofHex);
     const receipt = await tx.wait();
 
-    const updatedMeta = await pool.getBatchMeta(curBatchId);
-    const orderIndex = Math.max(0, Number(updatedMeta.orderCount) - 1);
+    let orderIndex = 0;
+    const iface = new ethers.Interface(POOL_ABI);
+    for (const log of receipt?.logs ?? []) {
+      try {
+        const parsed = iface.parseLog(log);
+        if (parsed?.name === "BlindOrderSubmitted") {
+          orderIndex = Number(parsed.args.orderIndex);
+          break;
+        }
+      } catch {}
+    }
 
     return NextResponse.json({
       ok: true,
