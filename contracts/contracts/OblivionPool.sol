@@ -35,8 +35,10 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     uint64 public constant BPS_DENOMINATOR = 10_000;
     uint64 public constant MAX_FEE_BPS = 100; // Max 1.00%
     uint32 public constant MAX_ORDERS_PER_BATCH = 32;
+    uint32 public constant MAX_ORDERS_PER_TRADER_PER_BATCH = 4; // Kills 0-collateral 1-address 32-order Batch-Full DoS!
     uint64 public constant MAX_ORDER_BASE = 1_000_000_000_000; // 1,000,000 cWBNB (6 dec) -> 32 * 1e12 << 2^64
     uint64 public constant MAX_ORDER_QUOTE = 100_000_000_000_000_000; // $100B cUSDC (6 dec) -> 32 * 1.01e17 << 2^64
+    uint64 public constant MIN_ORDER_QUOTE = 1_000; // $0.001 cUSDC floor -> kills BOTH sub-$1 floor-to-zero drain & zero-fee dust (0 extra HCU depth!)
     uint64 public constant KMS_TIMEOUT = 1 hours;
     uint64 public constant MAX_BATCH_DURATION = 7 days;
 
@@ -84,6 +86,8 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
 
     address public lpTreasury;
     address public pendingLpTreasury;
+    uint64 public lpMinOraclePrice; // LP-controlled price collar floor (owner can NEVER rug-pull LP!)
+    uint64 public lpMaxOraclePrice; // LP-controlled price collar ceiling
     uint64 public feeBps;
     uint256 public currentBatchId;
     uint256 public activePendingBatches;
@@ -99,6 +103,7 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     // Batches & encrypted orders
     mapping(uint256 => Batch) private _batches;
     mapping(uint256 => mapping(uint256 => EncryptedOrder)) private _orders;
+    mapping(uint256 => mapping(address => uint32)) public traderOrdersInBatch;
 
     event VaultDeposited(address indexed user, bool indexed isQuote, euint64 encryptedAmount);
     event VaultWithdrawn(address indexed user, bool indexed isQuote, euint64 encryptedAmount);
@@ -106,6 +111,7 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     event LpLiquidityRemoved(address indexed lp, bool indexed isQuote, euint64 encryptedAmount);
     event LpTreasuryTransferProposed(address indexed currentLpTreasury, address indexed pendingLpTreasury);
     event LpTreasuryUpdated(address indexed newLpTreasury);
+    event LpPriceCollarUpdated(uint64 minOraclePrice, uint64 maxOraclePrice);
     event BatchOpened(uint256 indexed batchId, uint64 oraclePrice, uint64 closesAt);
     event BlindOrderSubmitted(uint256 indexed batchId, uint256 indexed orderIndex, address indexed trader);
     event BatchSettlementRequested(uint256 indexed batchId, bytes32 feasibleHandle, uint32 orderCount);
@@ -134,6 +140,8 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     error PendingBatchesExist();
     error KmsTimeoutNotElapsed();
     error KmsTimeoutElapsed();
+    error OraclePriceOutOfLpCollar();
+    error TraderBatchLimitExceeded();
 
     modifier onlyLpTreasury() {
         if (msg.sender != lpTreasury) revert NotLpTreasury();
@@ -165,6 +173,11 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         cBase = IERC7984(cBase_);
         lpTreasury = lpTreasury_;
         feeBps = feeBps_;
+        // Default LP-controlled price collar: [75%, 125%] of initial oracle price (adjustable ONLY by lpTreasury!)
+        uint64 floorPrice = uint64((uint128(initialOraclePrice_) * 75) / 100);
+        lpMinOraclePrice = floorPrice == 0 ? 1 : floorPrice;
+        uint128 ceilWide = (uint128(initialOraclePrice_) * 125) / 100;
+        lpMaxOraclePrice = ceilWide > type(uint64).max ? type(uint64).max : uint64(ceilWide == 0 ? initialOraclePrice_ : ceilWide);
 
         _lpInventoryQuote = _initZero();
         _lpInventoryBase = _initZero();
@@ -339,6 +352,10 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         if (b.orderCount >= MAX_ORDERS_PER_BATCH) {
             revert BatchFull();
         }
+        if (traderOrdersInBatch[batchId][msg.sender] >= MAX_ORDERS_PER_TRADER_PER_BATCH) {
+            revert TraderBatchLimitExceeded();
+        }
+        traderOrdersInBatch[batchId][msg.sender] += 1;
 
         ebool isBuy = FHE.fromExternal(encIsBuy, inputProof);
         euint64 rawBase = FHE.fromExternal(encBaseAmount, inputProof);
@@ -569,6 +586,9 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
 
     function openNextBatch(uint64 newOraclePrice, uint64 durationSeconds) external onlyOwner returns (uint256) {
         if (newOraclePrice == 0) revert InvalidPrice();
+        if (newOraclePrice < lpMinOraclePrice || newOraclePrice > lpMaxOraclePrice) {
+            revert OraclePriceOutOfLpCollar();
+        }
         if (durationSeconds == 0 || durationSeconds > MAX_BATCH_DURATION) revert InvalidDuration();
         if (activePendingBatches != 0) revert PendingBatchesExist();
         Batch storage cur = _batches[currentBatchId];
@@ -588,6 +608,14 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         if (newFeeBps > MAX_FEE_BPS) revert InvalidFee();
         feeBps = newFeeBps;
         emit FeeUpdated(newFeeBps);
+    }
+
+    /// @notice Round-2 CRIT-2 FIX: LP-only oracle price collar so `owner()` can NEVER rug-pull Hidden LP via extreme prices!
+    function setLpPriceCollar(uint64 minOraclePrice, uint64 maxOraclePrice) external onlyLpTreasury {
+        if (minOraclePrice == 0 || minOraclePrice > maxOraclePrice) revert InvalidPrice();
+        lpMinOraclePrice = minOraclePrice;
+        lpMaxOraclePrice = maxOraclePrice;
+        emit LpPriceCollarUpdated(minOraclePrice, maxOraclePrice);
     }
 
     /// @notice Red-Team v3.0 Fix [CRITICAL-1]: Two-step LP-only treasury transfer (owner can NEVER rug-pull LP!).
@@ -758,7 +786,7 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
             FHE.le(wideQuote, uint128(MAX_ORDER_QUOTE))
         );
         safeQuoteMid = FHE.asEuint64(FHE.select(fits, wideQuote, FHE.asEuint128(0)));
-        boundsOk = FHE.and(fits, FHE.gt(safeQuoteMid, 0));
+        boundsOk = FHE.and(fits, FHE.ge(safeQuoteMid, MIN_ORDER_QUOTE));
     }
 
     function _computeFee(euint64 quoteAmt, uint64 batchFeeBps) internal returns (euint64) {

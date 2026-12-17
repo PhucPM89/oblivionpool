@@ -31,15 +31,9 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-    const targetBatchId = Number(body?.batchId ?? 2);
-    if (!Number.isInteger(targetBatchId) || targetBatchId < 2) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: "Batch #1 Order #0 is the immutable MEV-protection reference handle; specify batchId >= 2 for demo audit grants.",
-        },
-        { status: 400 }
-      );
+    const targetBatchId = Number(body?.batchId ?? 1);
+    if (!Number.isInteger(targetBatchId) || targetBatchId < 1) {
+      return NextResponse.json({ ok: false, error: "Invalid batchId." }, { status: 400 });
     }
     lastGrantMs = now;
 
@@ -48,7 +42,8 @@ export async function POST(req: NextRequest) {
     const pool = new ethers.Contract(ZAMA_BSC_CONFIG.contracts.oblivionPool, POOL_ABI, wallet);
     const acl = new ethers.Contract(ZAMA_BSC_CONFIG.aclContractAddress, ACL_ABI, provider);
 
-    // Grant single-order compliance receipt ONLY on batchId >= 2 (NEVER mutates flagship Batch #1 MEV proof!)
+    // Round-2 HIGH-1 FIX: Grant single-order compliance receipt on relayer's own Order #0
+    // (0x...dEaD MEV probe address is strictly rejected above so MEV-block ACL proofs remain immutable!).
     const tx = await pool.grantOrderAuditAccess(targetBatchId, 0, auditor);
     const rcpt = await tx.wait();
 
@@ -63,6 +58,8 @@ export async function POST(req: NextRequest) {
       txHash: tx.hash,
       bscScanUrl: bscTxUrl(tx.hash),
       blockNumber: rcpt?.blockNumber ?? null,
+      batchId: targetBatchId,
+      orderIndex: 0,
       auditor,
       aclVerifiedOnChain: {
         batch1Order0IsBuyAllowed: Boolean(order0Allowed),

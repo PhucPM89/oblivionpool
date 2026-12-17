@@ -1,15 +1,15 @@
-# OblivionPool v2.1 — Encrypted-Direction CoW Dark Pool & Hidden LP Engine on BNB Chain
+# OblivionPool v3.1 — Encrypted-Direction CoW Dark Pool & Hidden LP Engine on BNB Chain
 
 > **BNB Chain Privacy Hackathon — Track Zama (`FHEVM + OpenZeppelin ERC-7984`)**  
-> Multi-party Homomorphic CoW (Coincidence of Wants) Netting Dark Pool & Hidden LP Inventory Engine live on **BNB Smart Chain Testnet (Chain ID 97)**, natively paired with Zama's official **`cUSDCMock` (`ERC-7984`)** and **Exact-Match Source Verified on Sourcify & BscScan**.
+> Red-Team Hardened Multi-Party Homomorphic CoW (Coincidence of Wants) Netting Dark Pool & Hidden LP Inventory Engine live on **BNB Smart Chain Testnet (Chain ID 97)**, natively paired with Zama's official **`cUSDCMock` (`ERC-7984`)** and **Exact-Match Source Verified on Sourcify**.
 
 [![CI](https://github.com/PhucPM89/oblivionpool/actions/workflows/ci.yml/badge.svg)](https://github.com/PhucPM89/oblivionpool/actions/workflows/ci.yml)
 
 - **Live Web App (Vercel):** https://oblivionpool.vercel.app
-- **OblivionPool v2.0 (BSC Testnet · Exact-Match Verified):** [`0x4c693C46B29E162569460185FA2e719Fd78F6BEf`](https://testnet.bscscan.com/address/0x4c693C46B29E162569460185FA2e719Fd78F6BEf) · [Sourcify Exact Match](https://repo.sourcify.dev/97/0x4c693C46B29E162569460185FA2e719Fd78F6BEf)
-- **cWBNB (`ERC-7984` · Exact-Match Verified):** [`0xfF6Bb51009f4Fbe5C503f1540cb8Cd4Da5D4D29f`](https://testnet.bscscan.com/address/0xfF6Bb51009f4Fbe5C503f1540cb8Cd4Da5D4D29f) · [Sourcify Exact Match](https://repo.sourcify.dev/97/0xfF6Bb51009f4Fbe5C503f1540cb8Cd4Da5D4D29f)
+- **OblivionPool v3.1 (BSC Testnet · Exact-Match Verified):** [`0x020742Df1e41da3473a7Ff99501b06D258C7743f`](https://testnet.bscscan.com/address/0x020742Df1e41da3473a7Ff99501b06D258C7743f) · [Sourcify Exact Match](https://repo.sourcify.dev/97/0x020742Df1e41da3473a7Ff99501b06D258C7743f)
+- **cWBNB v3.1 (`ERC-7984` · Exact-Match Verified):** [`0xB11F2be35f376075297366059Bc0D2825137a800`](https://testnet.bscscan.com/address/0xB11F2be35f376075297366059Bc0D2825137a800) · [Sourcify Exact Match](https://repo.sourcify.dev/97/0xB11F2be35f376075297366059Bc0D2825137a800)
 - **Zama Official `cUSDCMock` (`ERC-7984`):** [`0xbD875FBC6048461f703691793049Da082CeF9e78`](https://testnet.bscscan.com/address/0xbD875FBC6048461f703691793049Da082CeF9e78)
-- **Zama KMS 1-Bit Finalization Proof (Batch #1):** [`0xd2947a66f5c57e8bd899cfb9501074e9ffed0c8dafbf39f123f7e3c95f367a7e`](https://testnet.bscscan.com/tx/0xd2947a66f5c57e8bd899cfb9501074e9ffed0c8dafbf39f123f7e3c95f367a7e)
+- **Zama KMS 1-Bit Finalization Proof (Batch #1):** [`0x4dbb3b5baad989a8b2c045f829d253c2e394e2d555a1b5b5a3ea09343085877c`](https://testnet.bscscan.com/tx/0x4dbb3b5baad989a8b2c045f829d253c2e394e2d555a1b5b5a3ea09343085877c)
 
 ### Interactive Live Proof Capabilities on `https://oblivionpool.vercel.app` (Zero Wallet Required)
 1. **Live On-Chain MEV Forensic Diff (`/api/bsc/mev-forensics`):** Pulls raw BSC Testnet BUY vs SELL receipts live via JSON-RPC — proving `0` ERC-7984 transfer events emitted, identical calldata length & selector, `0.0037%` (12 gas) claim side-channel delta, and `50.0%` random coin-flip MEV classifier accuracy.
@@ -66,37 +66,41 @@ All contracts & live Batch #1 CoW settlement transactions are verified on **BNB 
 
 | Component / Live Step | Address / Transaction Hash | BscScan Verification |
 | :--- | :--- | :--- |
-| **OblivionPool v2.0** | `0x4c693C46B29E162569460185FA2e719Fd78F6BEf` | [View Contract](https://testnet.bscscan.com/address/0x4c693C46B29E162569460185FA2e719Fd78F6BEf) |
-| **cWBNB (`ERC-7984`)** | `0xfF6Bb51009f4Fbe5C503f1540cb8Cd4Da5D4D29f` | [View Contract](https://testnet.bscscan.com/address/0xfF6Bb51009f4Fbe5C503f1540cb8Cd4Da5D4D29f) |
+| **OblivionPool v3.1** | `0x020742Df1e41da3473a7Ff99501b06D258C7743f` | [View Contract](https://testnet.bscscan.com/address/0x020742Df1e41da3473a7Ff99501b06D258C7743f) |
+| **cWBNB v3.1 (`ERC-7984`)** | `0xB11F2be35f376075297366059Bc0D2825137a800` | [View Contract](https://testnet.bscscan.com/address/0xB11F2be35f376075297366059Bc0D2825137a800) |
 | **Zama Official `cUSDCMock`** | `0xbD875FBC6048461f703691793049Da082CeF9e78` | [View Contract](https://testnet.bscscan.com/address/0xbD875FBC6048461f703691793049Da082CeF9e78) |
-| Wrap `USDCMock -> cUSDCMock` | `0x47682660...49bf6f` | [View TX](https://testnet.bscscan.com/tx/0x476826608b07682dfd6dd3f2962016960ee7a345a4c053e93c96a90c1449bf6f) |
-| Seed Hidden LP (`lpAddQuote`) | `0x52d7e5f1...39b9e` | [View TX](https://testnet.bscscan.com/tx/0x52d7e5f1021d2e313fbf5b883660926cba93ae4ed016c33f09917eede0939b9e) |
-| Trader A Blind Order (`ebool BUY`) | `0xa810a8b7...fced8b` (`1,555,935 gas`) | [View TX](https://testnet.bscscan.com/tx/0xa810a8b7c3874f1272b476fc2ae593a74b2f113fbebeac457f49c1bda8fced8b) |
-| Trader B Blind Order (`ebool SELL`) | `0x4d516ac8...218b2` (`1,563,935 gas`) | [View TX](https://testnet.bscscan.com/tx/0x4d516ac86e2ee355e51f856e5467c8447ad90049d006bbe6b7d83c29cff218b2) |
-| Homomorphic CoW + 1-Bit KMS Req | `0x5cce56ef...737c9` | [View TX](https://testnet.bscscan.com/tx/0x5cce56ef98f5bf0877984819fad53babf2f2a2f311a7fd915877e760c68737c9) |
-| **Finalize via KMS `checkSignatures`** | `0xd2947a66...367a7e` (`456-byte KMS proof`) | [View TX](https://testnet.bscscan.com/tx/0xd2947a66f5c57e8bd899cfb9501074e9ffed0c8dafbf39f123f7e3c95f367a7e) |
-| Trader A & B Encrypted Claims | `0xf6682c29...ef3136` / `0x56c11119...4dea23` | [TX A](https://testnet.bscscan.com/tx/0xf6682c297400266e9c3b658ade953a90baa6bb434970e9fd56288b3766ef3136) · [TX B](https://testnet.bscscan.com/tx/0x56c111190352962c0f5e716e7512becca19e50a43845cebcb2514da3d74dea23) |
+| Wrap `USDCMock -> cUSDCMock` | `0x2b06f5af...06fffb` | [View TX](https://testnet.bscscan.com/tx/0x2b06f5affb7dd8e277866aa15109fec523502308f4bb1946ade4cbc09d06fffb) |
+| Seed Hidden LP (`lpAddQuote`) | `0x531c175b...8ed2c29` | [View TX](https://testnet.bscscan.com/tx/0x531c175b26908eb9dd8bd57f47f3746781d27a8ec61a0a7ac127771668ed2c29) |
+| Trader A Blind Order (`ebool BUY`) | `0x07474830...babc5e2` | [View TX](https://testnet.bscscan.com/tx/0x074748307f7bbfeab078e5de19dfdf03060526b3699f77cf4cccb99a4babc5e2) |
+| Trader B Blind Order (`ebool SELL`) | `0x8897986e...911ad3f` | [View TX](https://testnet.bscscan.com/tx/0x8897986eb373db95c36d24639676692dd0c9ff0336d9f19fd73dc759a911ad3f) |
+| Homomorphic CoW + 1-Bit KMS Req | `0xc6d08883...a93194b` | [View TX](https://testnet.bscscan.com/tx/0xc6d08883d873e25cdbb0aff07b5bc7e8256dc5579c1a44472db056dc3a93194b) |
+| **Finalize via KMS `checkSignatures`** | `0x4dbb3b5b...085877c` (`456-byte KMS proof`) | [View TX](https://testnet.bscscan.com/tx/0x4dbb3b5baad989a8b2c045f829d253c2e394e2d555a1b5b5a3ea09343085877c) |
+| Trader A & B Encrypted Claims | `0x49cd77bc...f37927` / `0x1b989207...3d11d0` | [TX A](https://testnet.bscscan.com/tx/0x49cd77bcd49b2656a7e16a9db52ce37648e183bb3091954f4bb41b4cf2f37927) · [TX B](https://testnet.bscscan.com/tx/0x1b98920761e8187d56cca48ff9e017da5bc2527bc69b6b5f4a7ac2a8233d11d0) |
 
 ---
 
-## Pre-Deployment Security Audit (8 Hardened Fixes · 7/7 Adversarial Tests PASS)
+## Red-Team Security Audit (12 Hardened Fixes · 13/13 Adversarial FHEVM Tests PASS)
 
-Before deploying to BSC Testnet, we audited `OblivionPool.sol` across 2 ruthless security passes and verified every fix with adversarial Hardhat tests:
+We audited `OblivionPool.sol` across 3 hostile red-team passes and verified every fix with adversarial FHEVM Hardhat tests:
 
 1. **`[CRITICAL #1]` Overflow-Proof `euint128` Bounds Check:** Enforces `rawBase <= MAX_ORDER_BASE` and `wideQuote <= MAX_ORDER_QUOTE` in `euint128` BEFORE casting to `euint64`, eliminating silent `mod 2^64` wraparound theft.
-2. **`[CRITICAL #2]` Dedicated `lpTreasury` & Full Principal + Fee Withdrawal:** Auto-refreshes `FHE.allow(_lpInventory*, lpTreasury)` on every settlement so LPs withdraw 100% of principal, swap proceeds, and `totalFeeQuote` with zero trapped funds.
+2. **`[CRITICAL #2]` Dedicated `lpTreasury` & Full Principal + Fee Withdrawal:** Auto-refreshes `FHE.allow(_lpInventory*, lpTreasury)` on every settlement + two-step `proposeLpTreasury` / `acceptLpTreasury` handover.
 3. **`[CRITICAL #7]` Concurrent Pending-Batch LP Solvency Lock:** Enforces `activePendingBatches == 0` in `requestBatchSettlement` and `openNextBatch` so overlapping KMS batches can never double-spend or underflow Hidden LP Inventory.
-4. **`[HIGH #3]` Trustless KMS Liveness Escape Hatch:** `emergencyRefundExpiredBatch(batchId)` lets anyone unlock trader collateral & LP withdrawals if Zama KMS delays past `KMS_TIMEOUT = 1 hour`.
-5. **`[HIGH #4]` Encrypted Limit Price Slippage Guard:** Homomorphically verifies `limit >= oracle` (Buy) or `limit <= oracle` (Sell) on encrypted `externalEuint64 encLimitPrice`, clamping adverse fills silently to `0` with zero direction leak.
-6. **`[HIGH #8]` Empty Expired Batch Rollover:** `openNextBatch()` cleanly closes expired `0-order` batches so the pool can never deadlock.
-7. **`[MEDIUM #5]` Zero-Wei-Drift Exact Quote Accounting:** Independent `totalBuyQuoteMid` / `totalSellQuoteMid` tracking preserves 0-wei solvency conservation even at prime/odd prices (`$333.333333`).
-8. **`[MEDIUM #6]` Per-Order Selective Compliance Receipt:** `grantOrderAuditAccess(batchId, orderIndex, auditor)` enables single-trade disclosure via Zama ACL.
+4. **`[CRITICAL #9]` LP-Controlled Oracle Price Collar (`setLpPriceCollar`):** Enforces `lpMinOraclePrice <= newOraclePrice <= lpMaxOraclePrice` (default `[75%, 125%]`, adjustable ONLY by `lpTreasury`), making unilateral `owner()` LP rug-pull via extreme prices mathematically impossible.
+5. **`[HIGH #3]` Trustless KMS Liveness Escape Hatch:** `emergencyRefundExpiredBatch(batchId)` lets anyone unlock trader collateral & LP withdrawals if Zama KMS delays past `KMS_TIMEOUT = 1 hour`.
+6. **`[HIGH #4]` Encrypted Limit Price Slippage Guard:** Homomorphically verifies `limit >= oracle` (Buy) or `limit <= oracle` (Sell) on encrypted `externalEuint64 encLimitPrice`, clamping adverse fills silently to `0` with zero direction leak.
+7. **`[HIGH #8]` Empty Expired Batch Rollover:** `openNextBatch()` cleanly closes expired `0-order` batches so the pool can never deadlock.
+8. **`[HIGH #10]` Per-Trader Batch Rate Cap (`MAX_ORDERS_PER_TRADER_PER_BATCH = 4`):** Prevents a single 0-collateral spammer from filling all 32 batch slots and starving honest counterparties.
+9. **`[HIGH #11]` Constant-HCU Dust Floor (`MIN_ORDER_QUOTE = 1,000`):** Replaces `FHE.gt(safeQuoteMid, 0)` with `FHE.ge(safeQuoteMid, MIN_ORDER_QUOTE)` — **0 extra HCU depth** while eliminating both sub-dollar floor-to-zero drain and zero-fee dust.
+10. **`[MEDIUM #5]` Zero-Wei-Drift Exact Quote Accounting:** Independent `totalBuyQuoteMid` / `totalSellQuoteMid` tracking preserves 0-wei solvency conservation even at prime/odd prices (`$333.333333`).
+11. **`[MEDIUM #6]` Per-Order Selective Compliance Receipt:** `grantOrderAuditAccess(batchId, orderIndex, auditor)` enables single-trade disclosure via Zama ACL while strictly rejecting burn/zero auditor addresses.
+12. **`[MEDIUM #12]` Live ACL Isolation & Auto-Recovery APIs:** Hidden LP Inventory decrypt strictly requires LP auth token while verified Batch #1 Order #0 decrypt & single-order auditor grant work live with zero wallet required.
 
 ---
 
 ## Quickstart & Independent Verification
 
-### 1. Run All 7 Adversarial FHEVM Smart Contract Tests
+### 1. Run All 13 Adversarial FHEVM Smart Contract Tests
 ```bash
 cd contracts
 npm install

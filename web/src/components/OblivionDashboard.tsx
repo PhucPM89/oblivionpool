@@ -316,6 +316,38 @@ const AUDIT_FIXES = [
       "Added grantOrderAuditAccess(batchId, orderIndex, auditor) alongside vault & batch analytics ACL grants, enabling institutional KYC/audit verification of a single trade without exposing the trader's full history.",
     test: "Test #1 PASS — Compliance auditor decrypts single trade receipt via Zama ACL",
   },
+  {
+    id: "#9",
+    severity: "CRITICAL",
+    title: "LP-Controlled Oracle Price Collar (Anti-Owner Rug-Pull)",
+    detail:
+      "Added lpMinOraclePrice / lpMaxOraclePrice bounds (default [75%, 125%]) adjustable ONLY by lpTreasury via setLpPriceCollar() and enforced inside openNextBatch(), making unilateral owner() oracle-price draining of Hidden LP Inventory mathematically impossible.",
+    test: "Test #12 PASS — Reverts with OraclePriceOutOfLpCollar on extreme owner oracle price",
+  },
+  {
+    id: "#10",
+    severity: "HIGH",
+    title: "Per-Trader Batch Rate Cap (Anti-0-Collateral DoS)",
+    detail:
+      "Added MAX_ORDERS_PER_TRADER_PER_BATCH = 4 enforced via traderOrdersInBatch[batchId][msg.sender], preventing a single 0-collateral spammer from filling all 32 batch slots and starving honest counterparties.",
+    test: "Test #13 PASS — Reverts with TraderBatchLimitExceeded on 5th order from same wallet",
+  },
+  {
+    id: "#11",
+    severity: "HIGH",
+    title: "Constant-HCU Dust Floor & Zero-Fee Drain Immunity",
+    detail:
+      "Enforced MIN_ORDER_QUOTE = 1,000 ($0.001 cUSDC) inside _computeBoundedQuote() replacing FHE.gt(safeQuoteMid, 0) with FHE.ge(safeQuoteMid, MIN_ORDER_QUOTE) — adding 0 extra sequential HCU depth while guaranteeing fee >= 1 on every executable fill.",
+    test: "Test #10 & #11 PASS — Dust orders clamped to 0 with 0 extra Zama FHEVM HCU depth",
+  },
+  {
+    id: "#12",
+    severity: "HIGH",
+    title: "Two-Step LP Treasury Transfer & Strict Auditor ACL Isolation",
+    detail:
+      "Added proposeLpTreasury/acceptLpTreasury two-step handshake, blocked burn/zero auditor grants, isolated Hidden LP Inventory EIP-712 decrypt behind LP-only token, and auto-recovered expired Pending/Open batches in settle-demo.",
+    test: "Test #8 & #9 PASS — 13/13 Adversarial FHEVM Hardhat Tests PASS",
+  },
 ];
 
 export default function OblivionDashboard() {
@@ -445,14 +477,22 @@ export default function OblivionDashboard() {
   const handleLiveEip712Decrypt = async () => {
     setDecrypting(true);
     try {
-      const r = await fetch("/api/bsc/acl-audit?decrypt=1", { cache: "no-store" });
+      const r = await fetch("/api/bsc/acl-audit?decrypt=order0", { cache: "no-store" });
       const data = (await r.json()) as AclAuditPayload;
-      setAclData(data);
+      if (!r.ok || !data.ok) {
+        setAclData((prev) => ({
+          ...(prev ?? { ok: false }),
+          aclProofs: data.aclProofs ?? prev?.aclProofs,
+          error: data.error || `EIP-712 decrypt returned HTTP ${r.status}`,
+        }));
+      } else {
+        setAclData(data);
+      }
     } catch (err) {
-      setAclData({
-        ok: false,
+      setAclData((prev) => ({
+        ...(prev ?? { ok: false }),
         error: err instanceof Error ? err.message : "EIP-712 decrypt failed",
-      });
+      }));
     } finally {
       setDecrypting(false);
     }
@@ -516,7 +556,7 @@ export default function OblivionDashboard() {
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-lg font-bold tracking-tight text-white">OblivionPool</h1>
                 <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                  v2.2 FHEVM
+                  v3.1 FHEVM
                 </span>
                 <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                   BSC Testnet · 97
@@ -640,8 +680,8 @@ export default function OblivionDashboard() {
               <span>Security Audit</span>
               <ShieldCheck className="h-4 w-4 text-emerald-400" />
             </div>
-            <div className="mt-1.5 text-2xl font-bold text-white">8 Fixes</div>
-            <div className="mt-1 text-[11px] text-emerald-300/80">7/7 Tests + Sourcify Verified</div>
+            <div className="mt-1.5 text-2xl font-bold text-white">12 Fixes</div>
+            <div className="mt-1 text-[11px] text-emerald-300/80">13/13 Tests + Sourcify Verified</div>
           </div>
         </section>
 
@@ -651,7 +691,7 @@ export default function OblivionDashboard() {
             { id: "arena" as TabKey, label: "MEV Forensics vs FHE Arena", icon: EyeOff },
             { id: "desk" as TabKey, label: "Live Blind Desk & 1-Click KMS Settle", icon: Zap },
             { id: "compliance" as TabKey, label: "Live Zama ACL & EIP-712 Decrypt", icon: Lock },
-            { id: "audit" as TabKey, label: "Confidentiality Matrix & 8-Fix Audit", icon: ShieldCheck },
+            { id: "audit" as TabKey, label: "Confidentiality Matrix & 12-Fix Audit", icon: ShieldCheck },
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -1359,7 +1399,7 @@ export default function OblivionDashboard() {
                   </button>
                   <button
                     onClick={() => {
-                      const a = "0x86FFf29Df16021fAc43517F46FE8340efEF0FF55";
+                      const a = ZAMA_BSC_CONFIG.verifiedBatch1Proof.traderB;
                       setLookupAddr(a);
                       handleVaultLookup(a);
                     }}
@@ -1487,6 +1527,12 @@ export default function OblivionDashboard() {
                   </>
                 )}
               </button>
+
+              {aclData?.error && (
+                <div className="mt-3 rounded-xl border border-rose-500/40 bg-rose-950/25 px-3.5 py-2.5 text-xs text-rose-200">
+                  {aclData.error}
+                </div>
+              )}
 
               {aclData?.decryptedLive && (
                 <div className="mt-4 rounded-xl border border-emerald-500/40 bg-emerald-950/20 p-4 text-xs">
@@ -1691,7 +1737,7 @@ export default function OblivionDashboard() {
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="h-5 w-5 text-emerald-400" />
                   <h2 className="text-lg font-bold text-white">
-                    Pre-Deployment Security Audit Log (8 Fixes Verified by 7/7 Adversarial Hardhat Tests)
+                    Red-Team Security Audit Log (12 Fixes Verified by 13/13 Adversarial FHEVM Hardhat Tests)
                   </h2>
                 </div>
                 <span className="rounded-full border border-emerald-400/30 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-300">

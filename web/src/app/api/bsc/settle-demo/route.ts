@@ -44,11 +44,40 @@ export async function POST() {
     const poolOwner = new ethers.Contract(poolAddr, POOL_ABI, ownerWallet);
     const poolB = traderB ? new ethers.Contract(poolAddr, POOL_ABI, traderB) : null;
 
-    const batchId = Number(await poolOwner.currentBatchId());
+    let batchId = Number(await poolOwner.currentBatchId());
     let meta = await poolOwner.getBatchMeta(batchId);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const steps: Array<{ step: string; txHash?: string; url?: string; detail: string }> = [];
+
+    // Round-2 HIGH-3 FIX: Auto-recover expired PendingDecryption batch (> KMS_TIMEOUT) or expired 0-order Open batch!
+    if (Number(meta.state) === 2 && nowSec > Number(meta.settlementRequestedAt) + 3600) {
+      const txRef = await poolOwner.emergencyRefundExpiredBatch(batchId);
+      await txRef.wait();
+      steps.push({
+        step: `0. KMS Timeout Emergency Refund (Batch #${batchId})`,
+        txHash: txRef.hash,
+        url: bscTxUrl(txRef.hash),
+        detail: "Recovered timed-out PendingDecryption batch cleanly",
+      });
+      const txNext = await poolOwner.openNextBatch(BigInt(meta.oraclePrice), 7 * 86400);
+      await txNext.wait();
+      batchId = Number(await poolOwner.currentBatchId());
+      meta = await poolOwner.getBatchMeta(batchId);
+    } else if (Number(meta.state) === 1 && Number(meta.orderCount) === 0 && nowSec > Number(meta.closesAt)) {
+      const txRoll = await poolOwner.openNextBatch(BigInt(meta.oraclePrice), 7 * 86400);
+      await txRoll.wait();
+      steps.push({
+        step: `0. Rolled Expired Empty Batch #${batchId}`,
+        txHash: txRoll.hash,
+        url: bscTxUrl(txRoll.hash),
+        detail: "Opened fresh live batch cleanly",
+      });
+      batchId = Number(await poolOwner.currentBatchId());
+      meta = await poolOwner.getBatchMeta(batchId);
+    }
+
     const oraclePriceRaw = BigInt(meta.oraclePrice);
     const fhe = await getBscFheInstance();
-    const steps: Array<{ step: string; txHash?: string; url?: string; detail: string }> = [];
 
     if (Number(meta.state) === 1) {
       // Ensure at least 2 multi-party orders exist in this batch so CoW netting occurs!

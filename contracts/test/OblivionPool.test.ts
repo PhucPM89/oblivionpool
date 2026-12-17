@@ -372,7 +372,8 @@ describe("OblivionPool v2.0 — Hardened Encrypted-Direction CoW Dark Pool & Hid
     const signers = await ethers.getSigners();
     const zeroBalAttacker = signers[4];
 
-    // Roll Batch 1 empty and open Batch 2 at sub-$1.00 price ($0.001 = 1_000)
+    // LP explicitly widens collar for sub-$1.00 test pair; roll Batch 1 empty and open Batch 2 at $0.001 = 1_000
+    await pool.connect(lp).setLpPriceCollar(500n, 1_000_000_000n);
     await ethers.provider.send("evm_increaseTime", [3605]);
     await ethers.provider.send("evm_mine", []);
     await pool.connect(owner).openNextBatch(1_000n, 300n);
@@ -442,5 +443,53 @@ describe("OblivionPool v2.0 — Hardened Encrypted-Direction CoW Dark Pool & Hid
       cWBNB,
       "FaucetCooldownActive"
     );
+  });
+
+  it("12. [Round-2 CRIT-2 KILLED] LP-only Price Collar blocks malicious owner() from rug-pulling Hidden LP via extreme oraclePrice", async function () {
+    const { owner, lp, pool } = await deployFixture();
+    await ethers.provider.send("evm_increaseTime", [3605]);
+    await ethers.provider.send("evm_mine", []);
+
+    // Owner tries to rug-pull LP cWBNB with $0.001 oraclePrice -> REVERTED!
+    await expect(pool.connect(owner).openNextBatch(1_000n, 3600n)).to.be.revertedWithCustomError(
+      pool,
+      "OraclePriceOutOfLpCollar"
+    );
+    // Owner tries to rug-pull LP cUSDC with $5,000,000 oraclePrice -> REVERTED!
+    await expect(pool.connect(owner).openNextBatch(5_000_000_000_000n, 3600n)).to.be.revertedWithCustomError(
+      pool,
+      "OraclePriceOutOfLpCollar"
+    );
+    // Owner cannot bypass LP price collar!
+    await expect(pool.connect(owner).setLpPriceCollar(1n, 9_999_999_999_999n)).to.be.revertedWithCustomError(
+      pool,
+      "NotLpTreasury"
+    );
+    // Honest price within LP's [75%, 125%] collar ($610) succeeds!
+    await expect(pool.connect(owner).openNextBatch(610_000_000n, 3600n)).to.emit(pool, "BatchOpened");
+    // Only LP can adjust collar
+    await expect(pool.connect(lp).setLpPriceCollar(500_000_000n, 700_000_000n)).to.emit(pool, "LpPriceCollarUpdated");
+  });
+
+  it("13. [Round-2 HIGH-2 KILLED] Per-Trader 4-Order Batch Cap blocks 0-collateral 32-order Batch-Full DoS", async function () {
+    const { whaleA, pool, poolAddr } = await deployFixture();
+    for (let i = 0; i < 4; i++) {
+      const enc = await fhevm
+        .createEncryptedInput(poolAddr, whaleA.address)
+        .addBool(true)
+        .add64(100_000n)
+        .add64(650_000_000n)
+        .encrypt();
+      await pool.connect(whaleA).submitBlindOrder(enc.handles[0], enc.handles[1], enc.handles[2], enc.inputProof);
+    }
+    const enc5 = await fhevm
+      .createEncryptedInput(poolAddr, whaleA.address)
+      .addBool(true)
+      .add64(100_000n)
+      .add64(650_000_000n)
+      .encrypt();
+    await expect(
+      pool.connect(whaleA).submitBlindOrder(enc5.handles[0], enc5.handles[1], enc5.handles[2], enc5.inputProof)
+    ).to.be.revertedWithCustomError(pool, "TraderBatchLimitExceeded");
   });
 });

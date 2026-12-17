@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "OblivionPool v2.0 — Encrypted-Direction FHE CoW Dark Pool on BNB Chain",
+  title: "OblivionPool v3.1 — Encrypted-Direction FHE CoW Dark Pool on BNB Chain",
   description:
-    "Multi-party CoW Netting Dark Pool & Hidden LP Inventory Engine powered by Zama Protocol (FHEVM) + OpenZeppelin ERC-7984 on BNB Smart Chain Testnet.",
+    "Red-Team Hardened Multi-Party CoW Netting Dark Pool & Hidden LP Inventory Engine powered by Zama Protocol (FHEVM) + OpenZeppelin ERC-7984 on BNB Smart Chain Testnet.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
