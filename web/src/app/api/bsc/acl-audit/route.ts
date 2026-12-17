@@ -12,7 +12,7 @@ const MEV_ATTACKER_ADDR = "0x000000000000000000000000000000000000dEaD";
 export async function GET(req: NextRequest) {
   try {
     const decryptParam = (req.nextUrl.searchParams.get("decrypt") || "").trim();
-    const doDecryptOrder0 = decryptParam === "order0" || decryptParam === "1";
+    const doDecryptOrder0 = decryptParam === "order0" || decryptParam === "1" || decryptParam === "lp";
     const wantsLpPlaintext = decryptParam === "lp" || decryptParam === "1";
     const customAuditor = (req.nextUrl.searchParams.get("auditor") || "").trim();
 
