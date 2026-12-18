@@ -1,7 +1,8 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { ethers } from "ethers";
 import { POOL_ABI, ZAMA_BSC_CONFIG, bscTxUrl } from "@/lib/oblivion";
 import { getBscFheInstance } from "@/lib/fheServer";
+import { createBscProvider, isAllowedPostOrigin, sanitizeRpcError } from "@/lib/bscProvider";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -18,8 +19,12 @@ async function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-export async function POST() {
+export async function POST(req: NextRequest) {
+  let provider: ethers.JsonRpcProvider | null = null;
   try {
+    if (!isAllowedPostOrigin(req)) {
+      return NextResponse.json({ ok: false, error: "Forbidden cross-origin request." }, { status: 403 });
+    }
     const rawKey = (process.env.RELAYER_PRIVATE_KEY || process.env.DEPLOYER_PRIVATE_KEY || "").trim();
     if (!rawKey) {
       return NextResponse.json({ ok: false, error: "Relayer key not configured." }, { status: 503 });
@@ -34,7 +39,7 @@ export async function POST() {
     }
     lastSettleMs = now;
 
-    const provider = new ethers.JsonRpcProvider(ZAMA_BSC_CONFIG.rpcUrl);
+    provider = createBscProvider();
     const ownerWallet = new ethers.Wallet(rawKey, provider);
     // Red-Team v3.0 Fix [CRITICAL-3]: NEVER derive Trader B key deterministically from public address!
     const traderBKey = (process.env.TRADER_B_PRIVATE_KEY || "").trim();
@@ -170,7 +175,7 @@ export async function POST() {
           step: "1. Counterparty Trader B Blind Order (SELL 0.20 cWBNB)",
           txHash: txB.hash,
           url: bscTxUrl(txB.hash),
-          detail: "Opposing encrypted ebool=false order enables live multi-party CoW netting",
+          detail: "Counterparty Trader B encrypted ebool=false blind order added to batch",
         });
       }
 
@@ -190,7 +195,7 @@ export async function POST() {
     if (Number(meta.state) === 4) {
       const orderCount = Number(meta.orderCount);
       let refundedClaims = 0;
-      for (let i = 0; i < Math.min(orderCount, 8); i++) {
+      for (let i = 0; i < orderCount; i++) {
         const ord = await poolOwner.getOrderMeta(batchId, i);
         if (ord.claimed) continue;
         const addr = String(ord.trader).toLowerCase();
@@ -324,7 +329,8 @@ export async function POST() {
       steps,
     });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ ok: false, error: msg }, { status: 500 });
+    return NextResponse.json({ ok: false, error: sanitizeRpcError(err) }, { status: 500 });
+  } finally {
+    provider?.destroy();
   }
 }

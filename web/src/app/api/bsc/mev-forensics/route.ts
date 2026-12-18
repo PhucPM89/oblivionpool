@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { ethers } from "ethers";
 import { ZAMA_BSC_CONFIG, bscTxUrl } from "@/lib/oblivion";
+import { createBscProvider, sanitizeRpcError } from "@/lib/bscProvider";
 
 export const dynamic = "force-dynamic";
 
@@ -31,26 +32,45 @@ function shannonEntropyBytes(hexStr: string): number {
 }
 
 export async function GET() {
+  let provider: ethers.JsonRpcProvider | null = null;
   try {
-    const provider = new ethers.JsonRpcProvider(ZAMA_BSC_CONFIG.rpcUrl);
+    provider = createBscProvider();
     const { submitBlindOrderA, submitBlindOrderB, claimOrderA, claimOrderB, finalizeBatchSettlement } =
       ZAMA_BSC_CONFIG.verifiedBatch1Proof;
 
     const cl = new ethers.Contract(CHAINLINK_BNB_USD_BSC_TESTNET, CHAINLINK_ABI, provider);
 
-    const [txBuy, rcptBuy, txSell, rcptSell, rcptClaimA, rcptClaimB, rcptFin, clRound, clDec, clDesc] =
-      await Promise.all([
-        provider.getTransaction(submitBlindOrderA),
-        provider.getTransactionReceipt(submitBlindOrderA),
-        provider.getTransaction(submitBlindOrderB),
-        provider.getTransactionReceipt(submitBlindOrderB),
-        provider.getTransactionReceipt(claimOrderA),
-        provider.getTransactionReceipt(claimOrderB),
-        provider.getTransactionReceipt(finalizeBatchSettlement),
+    const [txBuy, rcptBuy, txSell, rcptSell, rcptClaimA, rcptClaimB, rcptFin] = await Promise.all([
+      provider.getTransaction(submitBlindOrderA),
+      provider.getTransactionReceipt(submitBlindOrderA),
+      provider.getTransaction(submitBlindOrderB),
+      provider.getTransactionReceipt(submitBlindOrderB),
+      provider.getTransactionReceipt(claimOrderA),
+      provider.getTransactionReceipt(claimOrderB),
+      provider.getTransactionReceipt(finalizeBatchSettlement),
+    ]);
+
+    let chainlinkFeed = {
+      address: CHAINLINK_BNB_USD_BSC_TESTNET,
+      description: "BNB / USD",
+      priceUsd: 0,
+      updatedAt: 0,
+    };
+    try {
+      const [clRound, clDec, clDesc] = await Promise.all([
         cl.latestRoundData(),
         cl.decimals(),
         cl.description(),
       ]);
+      chainlinkFeed = {
+        address: CHAINLINK_BNB_USD_BSC_TESTNET,
+        description: String(clDesc),
+        priceUsd: Number((Number(clRound[1]) / 10 ** Number(clDec)).toFixed(2)),
+        updatedAt: Number(clRound[3]),
+      };
+    } catch {
+      // Isolate transient Chainlink RPC failures from core MEV forensics
+    }
 
     if (!txBuy || !rcptBuy || !txSell || !rcptSell || !rcptClaimA || !rcptClaimB) {
       throw new Error("Unable to fetch Batch #1 receipts from BSC Testnet RPC.");
@@ -80,12 +100,7 @@ export async function GET() {
     return NextResponse.json({
       ok: true,
       chainId: 97,
-      chainlinkFeed: {
-        address: CHAINLINK_BNB_USD_BSC_TESTNET,
-        description: String(clDesc),
-        priceUsd: Number((Number(clRound[1]) / 10 ** Number(clDec)).toFixed(2)),
-        updatedAt: Number(clRound[3]),
-      },
+      chainlinkFeed,
       forensics: {
         buyTx: {
           hash: submitBlindOrderA,
@@ -124,7 +139,8 @@ export async function GET() {
       },
     });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ ok: false, error: msg }, { status: 500 });
+    return NextResponse.json({ ok: false, error: sanitizeRpcError(err) }, { status: 500 });
+  } finally {
+    provider?.destroy();
   }
 }

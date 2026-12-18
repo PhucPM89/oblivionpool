@@ -1,0 +1,10 @@
+{
+  "name": "Confidential Wrapped BNB (cWBNB)",
+  "symbol": "cWBNB",
+  "description": "OpenZeppelin ERC-7984 Confidential Wrapped BNB powered by Zama FHEVM on BNB Smart Chain Testnet for OblivionPool Encrypted-Direction CoW Dark Pool.",
+  "image": "https://oblivionpool.vercel.app/favicon.ico",
+  "external_link": "https://oblivionpool.vercel.app",
+  "decimals": 6,
+  "chainId": 97,
+  "contract": "0xAbc71D1B29Bbe3f679b2e2b61Fb9EfA907137840"
+}

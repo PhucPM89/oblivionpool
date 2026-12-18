@@ -606,4 +606,58 @@ describe("OblivionPool v2.0 — Hardened Encrypted-Direction CoW Dark Pool & Hid
       pool.connect(owner).grantBatchAnalyticsAccess(1, auditor.address)
     ).to.be.revertedWithCustomError(pool, "InsufficientAnonymitySet");
   });
+
+  it("19. [Round-7 HIGH-1 KILLED] setPriceFeed & setLpPriceCollar reject owner AND revert mid-batch when orders exist (kills LP last-look abort!)", async function () {
+    const { owner, lp, whaleA, pool, poolAddr } = await deployFixture();
+    const MockFeed = await ethers.getContractFactory("MockAggregatorV3");
+    const feed = await MockFeed.deploy(8, 600_00000000n);
+    const feedAddr = await feed.getAddress();
+
+    await expect(pool.connect(owner).setPriceFeed(feedAddr, 200, 3600)).to.be.revertedWithCustomError(pool, "NotLpTreasury");
+    await pool.connect(lp).setPriceFeed(feedAddr, 200, 3600);
+
+    const encA = await fhevm.createEncryptedInput(poolAddr, whaleA.address).addBool(true).add64(1_000_000n).add64(620_000_000n).encrypt();
+    await pool.connect(whaleA).submitBlindOrder(encA.handles[0], encA.handles[1], encA.handles[2], encA.inputProof);
+
+    await expect(pool.connect(lp).setPriceFeed(ethers.ZeroAddress, 0, 0)).to.be.revertedWithCustomError(pool, "BatchHasActiveOrders");
+    await expect(pool.connect(lp).setLpPriceCollar(500_000_000n, 700_000_000n)).to.be.revertedWithCustomError(pool, "BatchHasActiveOrders");
+  });
+
+  it("20. [Round-7 MED-2 VERIFIED] openNextBatch(0, ...) derives exact on-chain Chainlink spot price with 0% owner discretion", async function () {
+    const { owner, lp, whaleA, pool, poolAddr } = await deployFixture();
+    const MockFeed = await ethers.getContractFactory("MockAggregatorV3");
+    const feed = await MockFeed.deploy(8, 605_00000000n); // $605.00 (within +-2% of Batch #1 $600)
+    await pool.connect(lp).setPriceFeed(await feed.getAddress(), 200, 3600);
+
+    // Settle empty/1-order batch #1 first
+    const encA = await fhevm.createEncryptedInput(poolAddr, whaleA.address).addBool(true).add64(1_000_000n).add64(630_000_000n).encrypt();
+    await pool.connect(whaleA).submitBlindOrder(encA.handles[0], encA.handles[1], encA.handles[2], encA.inputProof);
+    await pool.connect(owner).requestBatchSettlement(1);
+    const meta1 = await pool.getBatchMeta(1);
+    const pubDec = await fhevm.publicDecrypt([meta1.feasibleHandle]);
+    await pool.finalizeBatchSettlement(1, pubDec.clearValues[meta1.feasibleHandle], pubDec.decryptionProof);
+
+    // Now move Chainlink to $624.25 and open Batch #2 passing 0n -> must derive exact 624_250_000n
+    await feed.setAnswer(624_25000000n);
+    await pool.connect(owner).openNextBatch(0n, 3600);
+    const meta2 = await pool.getBatchMeta(2);
+    expect(meta2.oraclePrice).to.equal(624_250_000n);
+  });
+
+  it("21. [Round-7 MED-2 VERIFIED] requestBatchSettlement() auto-refunds batch (state=4) when Chainlink spot drifts >2% during open window", async function () {
+    const { owner, lp, whaleA, pool, poolAddr } = await deployFixture();
+    const MockFeed = await ethers.getContractFactory("MockAggregatorV3");
+    const feed = await MockFeed.deploy(8, 600_00000000n); // $600.00 matches Batch #1 oracle
+    await pool.connect(lp).setPriceFeed(await feed.getAddress(), 200, 3600); // +-2% band
+
+    const encA = await fhevm.createEncryptedInput(poolAddr, whaleA.address).addBool(true).add64(1_000_000n).add64(630_000_000n).encrypt();
+    await pool.connect(whaleA).submitBlindOrder(encA.handles[0], encA.handles[1], encA.handles[2], encA.inputProof);
+
+    // Spot jumps +5% to $630.00 (> 2% band) before settlement!
+    await feed.setAnswer(630_00000000n);
+    await pool.connect(owner).requestBatchSettlement(1);
+
+    const meta1 = await pool.getBatchMeta(1);
+    expect(Number(meta1.state)).to.equal(4, "Batch MUST auto-refund (state=4) on >2% Chainlink deviation!");
+  });
 });

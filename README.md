@@ -1,4 +1,4 @@
-# OblivionPool v3.4 — Encrypted-Direction CoW Dark Pool & Hidden LP Engine on BNB Chain
+# OblivionPool v3.5 — Encrypted-Direction CoW Dark Pool & Hidden LP Engine on BNB Chain
 
 > **BNB Chain Privacy Hackathon — Track Zama (`FHEVM + OpenZeppelin ERC-7984`)**  
 > Red-Team Hardened Multi-Party Homomorphic CoW (Coincidence of Wants) Netting Dark Pool & Hidden LP Inventory Engine live on **BNB Smart Chain Testnet (Chain ID 97)**, natively paired with Zama's official **`cUSDCMock` (`ERC-7984`)**, on-chain **Chainlink BNB/USD (`AggregatorV3Interface`)**, and **Exact-Match Source Verified on Sourcify**.
@@ -15,7 +15,7 @@
 ### Interactive Live Proof Capabilities on `https://oblivionpool.vercel.app` (Zero Wallet Required)
 1. **Live On-Chain MEV Forensic Diff (`/api/bsc/mev-forensics`):** Pulls raw BSC Testnet BUY vs SELL receipts live via JSON-RPC — proving `0` ERC-7984 transfer events emitted, identical calldata length & selector, `0.0037%` (12 gas) claim side-channel delta, and `50.0%` random coin-flip MEV classifier accuracy.
 2. **1-Click Live Blind Order & KMS Settlement Engine (`/api/bsc/blind-order` & `/api/bsc/settle-demo`):** Judges can submit real TFHE-encrypted blind orders AND trigger an end-to-end live multi-party CoW match + Zama KMS 1-bit `publicDecrypt` + `FHE.checkSignatures` on-chain finalization, opening the next batch synced with **Chainlink BNB/USD BSC Testnet (`0x2514895c72f50D8bd4B4F9b1110F0D6bD2c97526`)**.
-3. **Live Zama `BNB_ACL_HOST` Verification, EIP-712 `userDecrypt` & Custom Auditor Grant (`/api/bsc/acl-audit` & `/api/bsc/grant-audit`):** Verifies live `isAllowed()` permissions on `0x9Adac873Ae2f737AF011f0778305Cff0B220ac36`, runs live EIP-712 Zama KMS re-encryption of Hidden LP Inventory & Order #0 receipt, and lets any judge grant themselves a single-order compliance receipt (`Order #0 = true`, `Order #1 = false`).
+3. **Live Zama `BNB_ACL_HOST` Verification, EIP-712 `userDecrypt` & Custom Auditor Grant (`/api/bsc/acl-audit` & `/api/bsc/grant-audit`):** Verifies live `isAllowed()` permissions on `0x9Adac873Ae2f737AF011f0778305Cff0B220ac36`, runs live EIP-712 Zama KMS re-encryption of Order #0 receipt (while keeping Hidden LP Inventory sealed behind `x-lp-audit-token`), and lets any judge grant themselves a single-order compliance receipt (`Order #0 = true`, `Order #1 = false`). *(Zero-Wallet Judge Mode relays TFHE encryption via `@zama-fhe/relayer-sdk/node`, while the MetaMask bar handles on-chain token onboarding & operator approval.)*
 
 ---
 
@@ -80,9 +80,9 @@ All contracts & live Batch #1 CoW settlement transactions are verified on **BNB 
 
 ---
 
-## Red-Team Security Audit (18 Hardened Fixes · 18/18 Adversarial FHEVM Tests PASS)
+## Red-Team Security Audit (19 Hardened Fixes · 21/21 Adversarial FHEVM Tests PASS)
 
-We audited `OblivionPool.sol` across 6 hostile red-team passes and verified every fix with adversarial FHEVM Hardhat tests:
+We audited `OblivionPool.sol` across 7 hostile red-team passes (including Zama sponsor-judge review) and verified every fix with adversarial FHEVM Hardhat tests (deployed BSC Testnet contract is exact-match Sourcify-verified v3.4; repo includes v3.5 Fix #19 + 3 MockAggregatorV3 Chainlink tests):
 
 1. **`[CRITICAL #1]` Overflow-Proof `euint128` Bounds Check:** Enforces `rawBase <= MAX_ORDER_BASE` and `wideQuote <= MAX_ORDER_QUOTE` in `euint128` BEFORE casting to `euint64`, eliminating silent `mod 2^64` wraparound theft.
 2. **`[CRITICAL #2]` Dedicated `lpTreasury` & Full Principal + Fee Withdrawal:** Auto-refreshes `FHE.allow(_lpInventory*, lpTreasury)` on every settlement + two-step `proposeLpTreasury` / `acceptLpTreasury` handover.
@@ -96,13 +96,13 @@ We audited `OblivionPool.sol` across 6 hostile red-team passes and verified ever
 10. **`[MEDIUM #5]` Zero-Wei-Drift Exact Quote Accounting:** Independent `totalBuyQuoteMid` / `totalSellQuoteMid` tracking preserves 0-wei solvency conservation even at prime/odd prices (`$333.333333`).
 11. **`[MEDIUM #6]` Per-Order Selective Compliance Receipt:** `grantOrderAuditAccess(batchId, orderIndex, auditor)` enables single-trade disclosure via Zama ACL while strictly rejecting burn/zero auditor addresses.
 12. **`[MEDIUM #12]` Live ACL Isolation & Auto-Recovery APIs:** Hidden LP Inventory decrypt strictly requires LP auth token while verified Batch #1 Order #0 decrypt & single-order auditor grant work live with zero wallet required.
-13. **`[HIGH #13–#18]` Direct Chainlink Pricing, Settlement-Time Deviation Guard, Open-Batch LP Withdrawal Lock & Unique-Trader k-Anonymity:** `openNextBatch()` derives `oraclePrice` directly from on-chain Chainlink `feedScaled`, `requestBatchSettlement()` re-verifies live Chainlink spot (auto-refunding stale-oracle arbitrage batches), `lpRemoveQuote/Base` revert with `BatchHasActiveOrders` while an open batch holds orders (killing 1-bit `isBuy` probing & last-look cherry-picking), and `grantBatchAnalyticsAccess()` requires `uniqueTraderCount >= 4` and unlocks ONLY direction-blind `totalFeeQuote`.
+13. **`[HIGH #13–#19]` Direct Chainlink Pricing, Settlement-Time Deviation Guard, Open-Batch LP Withdrawal & Price-Feed Locks, & Unique-Trader k-Anonymity:** `openNextBatch()` derives `oraclePrice` directly from on-chain Chainlink `feedScaled`, `requestBatchSettlement()` re-verifies live Chainlink spot (auto-refunding stale-oracle arbitrage batches), `lpRemoveQuote/Base`, `setPriceFeed()`, and `setLpPriceCollar()` all revert with `BatchHasActiveOrders` / `PendingBatchesExist` while an open batch holds orders (killing 1-bit `isBuy` probing & last-look cherry-picking), and `grantBatchAnalyticsAccess()` requires `uniqueTraderCount >= 4` and unlocks ONLY direction-blind `totalFeeQuote` *(note: `uniqueTraderCount` trusts `owner()` not to stuff 3 zero-collateral Sybil addresses).*
 
 ---
 
 ## Quickstart & Independent Verification
 
-### 1. Run All 18 Adversarial FHEVM Smart Contract Tests
+### 1. Run All 21 Adversarial FHEVM Smart Contract Tests
 ```bash
 cd contracts
 npm install

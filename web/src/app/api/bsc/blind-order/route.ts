@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { ethers } from "ethers";
 import { POOL_ABI, ZAMA_BSC_CONFIG, bscTxUrl } from "@/lib/oblivion";
 import { getBscFheInstance } from "@/lib/fheServer";
+import { createBscProvider, isAllowedPostOrigin, sanitizeRpcError } from "@/lib/bscProvider";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -9,7 +10,11 @@ export const maxDuration = 60;
 let lastRelayedMs = 0;
 
 export async function POST(req: NextRequest) {
+  let provider: ethers.JsonRpcProvider | null = null;
   try {
+    if (!isAllowedPostOrigin(req)) {
+      return NextResponse.json({ ok: false, error: "Forbidden cross-origin request." }, { status: 403 });
+    }
     const rawKey = (process.env.RELAYER_PRIVATE_KEY || process.env.DEPLOYER_PRIVATE_KEY || "").trim();
     if (!rawKey) {
       return NextResponse.json(
@@ -27,7 +32,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const body = await req.json();
+    let body: Record<string, unknown>;
+    try {
+      body = (await req.json()) as Record<string, unknown>;
+    } catch {
+      return NextResponse.json({ ok: false, error: "Invalid JSON request body." }, { status: 400 });
+    }
     const isBuy = Boolean(body?.isBuy);
     const baseWbnb = Number(body?.baseAmountWbnb ?? 0.25);
     const limitUsd = Number(body?.limitPriceUsd ?? (isBuy ? 620 : 580));
@@ -48,7 +58,7 @@ export async function POST(req: NextRequest) {
     const baseMicro = BigInt(Math.round(baseWbnb * 1_000_000));
     const limitMicro = BigInt(Math.round(limitUsd * 1_000_000));
 
-    const provider = new ethers.JsonRpcProvider(ZAMA_BSC_CONFIG.rpcUrl);
+    provider = createBscProvider();
     const wallet = new ethers.Wallet(rawKey, provider);
     const poolAddr = ZAMA_BSC_CONFIG.contracts.oblivionPool;
     const pool = new ethers.Contract(poolAddr, POOL_ABI, wallet);
@@ -141,7 +151,8 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ ok: false, error: msg }, { status: 500 });
+    return NextResponse.json({ ok: false, error: sanitizeRpcError(err) }, { status: 500 });
+  } finally {
+    provider?.destroy();
   }
 }

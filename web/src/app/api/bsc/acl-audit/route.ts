@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { ethers } from "ethers";
 import { POOL_ABI, ZAMA_BSC_CONFIG } from "@/lib/oblivion";
 import { getBscFheInstance, getRelayerSyncedTimestamp } from "@/lib/fheServer";
+import { createBscProvider, sanitizeRpcError } from "@/lib/bscProvider";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -20,13 +21,14 @@ function timingSafeEqualStr(a: string, b: string): boolean {
 }
 
 export async function GET(req: NextRequest) {
+  let provider: ethers.JsonRpcProvider | null = null;
   try {
     const decryptParam = (req.nextUrl.searchParams.get("decrypt") || "").trim();
     const doDecryptOrder0 = decryptParam === "order0" || decryptParam === "1" || decryptParam === "lp";
     const wantsLpPlaintext = decryptParam === "lp" || decryptParam === "1";
     const customAuditor = (req.nextUrl.searchParams.get("auditor") || "").trim();
 
-    const provider = new ethers.JsonRpcProvider(ZAMA_BSC_CONFIG.rpcUrl);
+    provider = createBscProvider();
     const poolAddr = ZAMA_BSC_CONFIG.contracts.oblivionPool;
     const pool = new ethers.Contract(poolAddr, POOL_ABI, provider);
     const acl = new ethers.Contract(ZAMA_BSC_CONFIG.aclContractAddress, ACL_ABI, provider);
@@ -202,7 +204,8 @@ export async function GET(req: NextRequest) {
       decryptedLive,
     });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ ok: false, error: msg }, { status: 500 });
+    return NextResponse.json({ ok: false, error: sanitizeRpcError(err) }, { status: 500 });
+  } finally {
+    provider?.destroy();
   }
 }

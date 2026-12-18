@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ethers } from "ethers";
 import { POOL_ABI, ZAMA_BSC_CONFIG } from "@/lib/oblivion";
+import { createBscProvider, sanitizeRpcError } from "@/lib/bscProvider";
 
 export const dynamic = "force-dynamic";
 
@@ -10,13 +11,14 @@ const ERC7984_VIEW_ABI = [
 ];
 
 export async function GET(req: NextRequest) {
+  let provider: ethers.JsonRpcProvider | null = null;
   try {
     const addr = (req.nextUrl.searchParams.get("address") || "").trim();
     if (!ethers.isAddress(addr)) {
       return NextResponse.json({ ok: false, error: "Invalid EVM address." }, { status: 400 });
     }
 
-    const provider = new ethers.JsonRpcProvider(ZAMA_BSC_CONFIG.rpcUrl);
+    provider = createBscProvider();
     const poolAddr = ZAMA_BSC_CONFIG.contracts.oblivionPool;
     const pool = new ethers.Contract(poolAddr, POOL_ABI, provider);
     const cQuote = new ethers.Contract(ZAMA_BSC_CONFIG.contracts.cQuote_cUSDCMock, ERC7984_VIEW_ABI, provider);
@@ -49,7 +51,8 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ ok: false, error: msg }, { status: 500 });
+    return NextResponse.json({ ok: false, error: sanitizeRpcError(err) }, { status: 500 });
+  } finally {
+    provider?.destroy();
   }
 }

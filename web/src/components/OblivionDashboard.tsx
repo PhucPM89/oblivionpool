@@ -321,7 +321,7 @@ const AUDIT_FIXES = [
     severity: "CRITICAL",
     title: "LP-Controlled Oracle Price Collar (Anti-Owner Rug-Pull)",
     detail:
-      "Added lpMinOraclePrice / lpMaxOraclePrice bounds (default [75%, 125%]) adjustable ONLY by lpTreasury via setLpPriceCollar() and enforced inside openNextBatch(), making unilateral owner() oracle-price draining of Hidden LP Inventory mathematically impossible.",
+      "Added lpMinOraclePrice / lpMaxOraclePrice bounds (default [50%, 200%]) adjustable ONLY by lpTreasury via setLpPriceCollar() and enforced inside openNextBatch(), making unilateral owner() oracle-price draining of Hidden LP Inventory mathematically impossible.",
     test: "Test #12 PASS — Reverts with OraclePriceOutOfLpCollar on extreme owner oracle price",
   },
   {
@@ -337,7 +337,7 @@ const AUDIT_FIXES = [
     severity: "HIGH",
     title: "Constant-HCU Dust Floor & Zero-Fee Drain Immunity",
     detail:
-      "Enforced MIN_ORDER_QUOTE = 10,000 ($0.01 cUSDC) inside _computeBoundedQuote() replacing FHE.gt(safeQuoteMid, 0) with FHE.ge(safeQuoteMid, MIN_ORDER_QUOTE) — adding 0 extra sequential HCU depth while guaranteeing fee >= 10 on every executable fill.",
+      "Enforced MIN_ORDER_QUOTE = 10,000 ($0.01 cUSDC) inside _computeBoundedQuote() replacing FHE.gt(safeQuoteMid, 0) with FHE.ge(safeQuoteMid, MIN_ORDER_QUOTE) — adding 0 extra sequential HCU depth while guaranteeing fee >= 1 for all feeBps >= 1 (and >= 10 at 10 bps).",
     test: "Test #10 & #11 PASS — Dust orders clamped to 0 with 0 extra Zama FHEVM HCU depth",
   },
   {
@@ -354,22 +354,22 @@ const AUDIT_FIXES = [
     title: "On-Chain Chainlink AggregatorV3 Price Band + LP Min-Fee Floor",
     detail:
       "LP binds Chainlink BNB/USD feed (+-2% band) directly on-chain via setPriceFeed() and locks lpMinFeeBps so owner() can NEVER ping-pong prices or zero fees to drain Hidden LP Inventory.",
-    test: "Test #14 PASS — setFeeBps(0) reverted with InvalidFee; owner cannot alter LP price feed",
+    test: "Test #14 & #19 PASS — setFeeBps(0) reverted with InvalidFee; owner cannot alter LP price feed",
   },
   {
     id: "#14",
     severity: "HIGH",
     title: "k-Anonymity Batch Analytics Floor (MIN_ANALYTICS_K = 4)",
     detail:
-      "grantBatchAnalyticsAccess() reverts with InsufficientAnonymitySet for batches with < 4 orders, defeating 1-order or 2-order probe de-anonymization of encrypted ebool isBuy direction.",
-    test: "Test #14 PASS — 2-order batch analytics probe rejected on-chain",
+      "grantBatchAnalyticsAccess() reverts with InsufficientAnonymitySet for batches with < 4 unique traders, defeating 1-order or 2-order probe de-anonymization of encrypted ebool isBuy direction.",
+    test: "Test #14 & #18 PASS — Low-k and 2-wallet dummy-stuffing probes rejected on-chain",
   },
   {
     id: "#15",
     severity: "MEDIUM",
-    title: "Immediate LP Handle Re-Randomization on Treasury Handover",
+    title: "Immediate LP Handle Rotation on Treasury Handover",
     detail:
-      "acceptLpTreasury() homomorphically re-randomizes both _lpInventoryQuote and _lpInventoryBase via FHE.add(x, 0) so the revoked old LP treasury loses live Zama KMS ACL access immediately.",
+      "acceptLpTreasury() homomorphically rotates both _lpInventoryQuote and _lpInventoryBase via FHE.add(x, 0) to fresh ciphertext handles, isolating all future inventory updates from the previous lpTreasury's Zama KMS ACL.",
     test: "Test #15 PASS — Both LP handles change atomically on acceptLpTreasury()",
   },
   {
@@ -394,7 +394,15 @@ const AUDIT_FIXES = [
     title: "Settlement-Time Chainlink Deviation Guard & Unique-Trader k-Anonymity",
     detail:
       "requestBatchSettlement() re-verifies live Chainlink spot vs b.oraclePrice (auto-refunding stale-oracle arbitrage batches!) and grantBatchAnalyticsAccess() enforces uniqueTraderCount >= 4 (killing 1-wallet dummy-order stuffing).",
-    test: "Test #18 PASS — 2-wallet 4-order stuffing rejected with InsufficientAnonymitySet",
+    test: "Test #18, #20 & #21 PASS — 2-wallet stuffing rejected; Chainlink direct pricing & >2% auto-refund verified",
+  },
+  {
+    id: "#19",
+    severity: "HIGH",
+    title: "Mid-Batch Lock on setPriceFeed() & setLpPriceCollar()",
+    detail:
+      "Locked setPriceFeed() and setLpPriceCollar() with PendingBatchesExist and BatchHasActiveOrders guards so lpTreasury can never toggle staleness or disable Chainlink mid-batch to last-look abort open orders.",
+    test: "Test #19 PASS — Mid-batch setPriceFeed & setLpPriceCollar revert with BatchHasActiveOrders",
   },
 ];
 
@@ -1756,7 +1764,7 @@ export default function OblivionDashboard() {
           </div>
         )}
 
-        {/* TAB 4: CONFIDENTIALITY MATRIX & 8-FIX AUDIT */}
+        {/* TAB 4: CONFIDENTIALITY MATRIX & 19-FIX AUDIT */}
         {tab === "audit" && (
           <div className="space-y-6">
             <div className="rounded-2xl border border-slate-800 bg-[#0e1118] p-6">
@@ -1805,11 +1813,11 @@ export default function OblivionDashboard() {
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="h-5 w-5 text-emerald-400" />
                   <h2 className="text-lg font-bold text-white">
-                    Red-Team Security Audit Log (18 Fixes Verified by 18/18 Adversarial FHEVM Hardhat Tests)
+                    Red-Team Security Audit Log (19 Fixes Verified by 21/21 Adversarial FHEVM Hardhat Tests)
                   </h2>
                 </div>
                 <span className="rounded-full border border-emerald-400/30 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-300">
-                  Solidity 0.8.27 · viaIR · Exact-Match Verified (Sourcify + BscScan)
+                  Solidity 0.8.27 · viaIR · Exact-Match Verified (Sourcify)
                 </span>
               </div>
 

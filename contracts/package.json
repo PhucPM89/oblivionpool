@@ -1,11 +1,11 @@
 {
   "name": "oblivionpool-contracts",
-  "version": "1.0.0",
+  "version": "3.5.0",
   "private": true,
   "scripts": {
     "compile": "hardhat compile",
     "test": "hardhat test",
-    "deploy:bscTestnet": "hardhat run scripts/deploy.ts --network bscTestnet"
+    "deploy:bscTestnet": "node scripts/deploy-bsc.mjs"
   },
   "devDependencies": {
     "@fhevm/hardhat-plugin": "0.4.2",

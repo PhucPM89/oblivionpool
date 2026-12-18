@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ethers } from "ethers";
 import { POOL_ABI, ZAMA_BSC_CONFIG, bscTxUrl } from "@/lib/oblivion";
+import { createBscProvider, isAllowedPostOrigin, sanitizeRpcError } from "@/lib/bscProvider";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -9,7 +10,11 @@ const ACL_ABI = ["function isAllowed(bytes32 handle, address account) view retur
 let lastGrantMs = 0;
 
 export async function POST(req: NextRequest) {
+  let provider: ethers.JsonRpcProvider | null = null;
   try {
+    if (!isAllowedPostOrigin(req)) {
+      return NextResponse.json({ ok: false, error: "Forbidden cross-origin request." }, { status: 403 });
+    }
     const rawKey = (process.env.RELAYER_PRIVATE_KEY || process.env.DEPLOYER_PRIVATE_KEY || "").trim();
     if (!rawKey) {
       return NextResponse.json({ ok: false, error: "Relayer key not configured." }, { status: 503 });
@@ -19,7 +24,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, error: "Rate limit active — wait 10s between ACL grants." }, { status: 429 });
     }
 
-    const body = await req.json();
+    let body: Record<string, unknown>;
+    try {
+      body = (await req.json()) as Record<string, unknown>;
+    } catch {
+      return NextResponse.json({ ok: false, error: "Invalid JSON request body." }, { status: 400 });
+    }
     const auditor = String(body?.auditorAddress || "").trim();
     const BLOCKED_AUDITORS = new Set([
       ethers.ZeroAddress.toLowerCase(),
@@ -35,7 +45,7 @@ export async function POST(req: NextRequest) {
     const targetBatchId = 1;
     lastGrantMs = now;
 
-    const provider = new ethers.JsonRpcProvider(ZAMA_BSC_CONFIG.rpcUrl);
+    provider = createBscProvider();
     const wallet = new ethers.Wallet(rawKey, provider);
     const pool = new ethers.Contract(ZAMA_BSC_CONFIG.contracts.oblivionPool, POOL_ABI, wallet);
     const acl = new ethers.Contract(ZAMA_BSC_CONFIG.aclContractAddress, ACL_ABI, provider);
@@ -65,7 +75,8 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ ok: false, error: msg }, { status: 500 });
+    return NextResponse.json({ ok: false, error: sanitizeRpcError(err) }, { status: 500 });
+  } finally {
+    provider?.destroy();
   }
 }

@@ -41,23 +41,32 @@ export interface FheNodeInstance {
 }
 
 let cachedInstance: FheNodeInstance | null = null;
+let cachedInstancePromise: Promise<FheNodeInstance> | null = null;
 
 export async function getBscFheInstance(): Promise<FheNodeInstance> {
   if (cachedInstance) return cachedInstance;
-  const { createInstance } = await import("@zama-fhe/relayer-sdk/node");
-  const inst = await createInstance({
-    aclContractAddress: ZAMA_BSC_CONFIG.aclContractAddress,
-    kmsContractAddress: ZAMA_BSC_CONFIG.kmsContractAddress,
-    inputVerifierContractAddress: ZAMA_BSC_CONFIG.inputVerifierContractAddress,
-    verifyingContractAddressDecryption: ZAMA_BSC_CONFIG.verifyingContractAddressDecryption,
-    verifyingContractAddressInputVerification: ZAMA_BSC_CONFIG.verifyingContractAddressInputVerification,
-    chainId: ZAMA_BSC_CONFIG.chainId,
-    gatewayChainId: ZAMA_BSC_CONFIG.gatewayChainId,
-    network: ZAMA_BSC_CONFIG.rpcUrl,
-    relayerUrl: ZAMA_BSC_CONFIG.relayerUrl,
-  });
-  cachedInstance = inst as unknown as FheNodeInstance;
-  return cachedInstance;
+  if (!cachedInstancePromise) {
+    cachedInstancePromise = (async () => {
+      const { createInstance } = await import("@zama-fhe/relayer-sdk/node");
+      const inst = await createInstance({
+        aclContractAddress: ZAMA_BSC_CONFIG.aclContractAddress,
+        kmsContractAddress: ZAMA_BSC_CONFIG.kmsContractAddress,
+        inputVerifierContractAddress: ZAMA_BSC_CONFIG.inputVerifierContractAddress,
+        verifyingContractAddressDecryption: ZAMA_BSC_CONFIG.verifyingContractAddressDecryption,
+        verifyingContractAddressInputVerification: ZAMA_BSC_CONFIG.verifyingContractAddressInputVerification,
+        chainId: ZAMA_BSC_CONFIG.chainId,
+        gatewayChainId: ZAMA_BSC_CONFIG.gatewayChainId,
+        network: ZAMA_BSC_CONFIG.rpcUrl,
+        relayerUrl: ZAMA_BSC_CONFIG.relayerUrl,
+      });
+      cachedInstance = inst as unknown as FheNodeInstance;
+      return cachedInstance;
+    })().catch((err) => {
+      cachedInstancePromise = null;
+      throw err;
+    });
+  }
+  return cachedInstancePromise;
 }
 
 export async function getRelayerSyncedTimestamp(): Promise<number> {
