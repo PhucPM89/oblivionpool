@@ -185,6 +185,49 @@ export async function POST() {
       meta = await poolOwner.getBatchMeta(batchId);
     }
 
+    // Round-8 FIX: Handle OblivionPool v3.4 settlement-time Chainlink deviation auto-refund (`state === 4`) gracefully!
+    // If Chainlink BNB/USD moved > 2% during the open window, requestBatchSettlement() auto-refunds the batch to protect Hidden LP.
+    if (Number(meta.state) === 4) {
+      const orderCount = Number(meta.orderCount);
+      let refundedClaims = 0;
+      for (let i = 0; i < Math.min(orderCount, 8); i++) {
+        const ord = await poolOwner.getOrderMeta(batchId, i);
+        if (ord.claimed) continue;
+        const addr = String(ord.trader).toLowerCase();
+        if (addr === ownerWallet.address.toLowerCase()) {
+          const txC = await poolOwner.claimOrder(batchId, i);
+          await txC.wait();
+          refundedClaims++;
+        } else if (traderB && poolB && addr === traderB.address.toLowerCase()) {
+          const txC = await poolB.claimOrder(batchId, i);
+          await txC.wait();
+          refundedClaims++;
+        }
+      }
+      const openedNext = await openNextSmart(oraclePriceRaw);
+      steps.push({
+        step: `2. On-Chain Chainlink Deviation Guard Auto-Refunded Batch #${batchId} (${refundedClaims} order(s) refunded)`,
+        detail: "Live Chainlink BNB/USD moved >2% from batch oracle — Hidden LP protected from stale-price arbitrage!",
+      });
+      steps.push({
+        step: `3. Opened Fresh Batch #${openedNext.batchId} (On-Chain Chainlink BNB/USD = $${openedNext.oracleUsd.toFixed(2)})`,
+        txHash: openedNext.txHash,
+        url: bscTxUrl(openedNext.txHash),
+        detail: "Ready for new blind orders at current Chainlink spot price",
+      });
+      return NextResponse.json({
+        ok: true,
+        settledBatchId: batchId,
+        newOpenBatchId: openedNext.batchId,
+        newOraclePriceUsd: openedNext.oracleUsd,
+        feasibleHandle: ethers.ZeroHash,
+        kmsDecryptedBit: false,
+        kmsProofBytes: 0,
+        kmsLatencyMs: 0,
+        steps,
+      });
+    }
+
     if (Number(meta.state) !== 2) {
       return NextResponse.json(
         { ok: false, error: `Batch #${batchId} is in unexpected state ${meta.state}` },
