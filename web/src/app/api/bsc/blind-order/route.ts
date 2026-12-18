@@ -45,8 +45,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    lastRelayedMs = now;
-
     const baseMicro = BigInt(Math.round(baseWbnb * 1_000_000));
     const limitMicro = BigInt(Math.round(limitUsd * 1_000_000));
 
@@ -78,6 +76,9 @@ export async function POST(req: NextRequest) {
         { status: 409 }
       );
     }
+
+    // Round-6 HIGH-3 FIX: Consume cooldown ONLY after all pre-flight validations succeed!
+    lastRelayedMs = now;
 
     const t0 = Date.now();
     const fhe = await getBscFheInstance();

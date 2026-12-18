@@ -527,15 +527,23 @@ describe("OblivionPool v2.0 — Hardened Encrypted-Direction CoW Dark Pool & Hid
     expect(bAfter).to.not.equal(bBefore, "Base LP handle MUST be re-randomized on treasury handover");
   });
 
-  it("16. [Round-4 HIGH-2 KILLED] grantBatchAnalyticsAccess unlocks ONLY direction-blind totalFeeQuote (matchedBase & netBaseImbalance stay sealed!)", async function () {
+  it("16. [Round-4 HIGH-2 & Round-6 MED-1 KILLED] grantBatchAnalyticsAccess enforces uniqueTraderCount >= 4 AND unlocks ONLY direction-blind totalFeeQuote!", async function () {
     const { owner, whaleA, whaleB, auditor, pool, poolAddr } = await deployFixture();
-    // Submit 4 orders (meets MIN_ANALYTICS_K = 4)
-    for (let i = 0; i < 2; i++) {
-      const encA = await fhevm.createEncryptedInput(poolAddr, whaleA.address).addBool(true).add64(1_000_000n).add64(620_000_000n).encrypt();
-      await pool.connect(whaleA).submitBlindOrder(encA.handles[0], encA.handles[1], encA.handles[2], encA.inputProof);
-      const encB = await fhevm.createEncryptedInput(poolAddr, whaleB.address).addBool(false).add64(1_000_000n).add64(580_000_000n).encrypt();
-      await pool.connect(whaleB).submitBlindOrder(encB.handles[0], encB.handles[1], encB.handles[2], encB.inputProof);
-    }
+    const signers = await ethers.getSigners();
+    const traderC = signers[5];
+    const traderD = signers[6];
+
+    // 4 orders from only 2 wallets MUST fail uniqueTraderCount >= 4 (kills 1-wallet 3-dummy-order bypass!)
+    // Add 2 more distinct wallets so uniqueTraderCount == 4!
+    const encA = await fhevm.createEncryptedInput(poolAddr, whaleA.address).addBool(true).add64(1_000_000n).add64(620_000_000n).encrypt();
+    await pool.connect(whaleA).submitBlindOrder(encA.handles[0], encA.handles[1], encA.handles[2], encA.inputProof);
+    const encB = await fhevm.createEncryptedInput(poolAddr, whaleB.address).addBool(false).add64(1_000_000n).add64(580_000_000n).encrypt();
+    await pool.connect(whaleB).submitBlindOrder(encB.handles[0], encB.handles[1], encB.handles[2], encB.inputProof);
+    const encC = await fhevm.createEncryptedInput(poolAddr, traderC.address).addBool(true).add64(100_000n).add64(620_000_000n).encrypt();
+    await pool.connect(traderC).submitBlindOrder(encC.handles[0], encC.handles[1], encC.handles[2], encC.inputProof);
+    const encD = await fhevm.createEncryptedInput(poolAddr, traderD.address).addBool(false).add64(100_000n).add64(580_000_000n).encrypt();
+    await pool.connect(traderD).submitBlindOrder(encD.handles[0], encD.handles[1], encD.handles[2], encD.inputProof);
+
     await pool.connect(owner).requestBatchSettlement(1);
     const meta = await pool.getBatchMeta(1);
     const pubDec = await fhevm.publicDecrypt([meta.feasibleHandle]);
@@ -563,5 +571,39 @@ describe("OblivionPool v2.0 — Hardened Encrypted-Direction CoW Dark Pool & Hid
     }
     expect(matchedFailed).to.equal(true, "matchedBase MUST stay sealed to prevent directional probe attacks!");
     expect(netFailed).to.equal(true, "netBaseImbalance MUST stay sealed to prevent directional probe attacks!");
+  });
+
+  it("17. [Round-6 HIGH-1 KILLED] LP CANNOT withdraw liquidity while open batch has active orders (kills 1-bit isBuy extraction & last-look cherry-picking!)", async function () {
+    const { lp, whaleA, pool, poolAddr } = await deployFixture();
+    const encA = await fhevm.createEncryptedInput(poolAddr, whaleA.address).addBool(true).add64(1_000_000n).add64(620_000_000n).encrypt();
+    await pool.connect(whaleA).submitBlindOrder(encA.handles[0], encA.handles[1], encA.handles[2], encA.inputProof);
+
+    const lpWdB = await fhevm.createEncryptedInput(poolAddr, lp.address).add64(1_000_000n).encrypt();
+    await expect(
+      pool.connect(lp).lpRemoveBase(lpWdB.handles[0], lpWdB.inputProof)
+    ).to.be.revertedWithCustomError(pool, "BatchHasActiveOrders");
+
+    const lpWdQ = await fhevm.createEncryptedInput(poolAddr, lp.address).add64(1_000_000n).encrypt();
+    await expect(
+      pool.connect(lp).lpRemoveQuote(lpWdQ.handles[0], lpWdQ.inputProof)
+    ).to.be.revertedWithCustomError(pool, "BatchHasActiveOrders");
+  });
+
+  it("18. [Round-6 MED-1 KILLED] 4 orders from only 2 wallets (dummy-order stuffing) is REJECTED by uniqueTraderCount >= 4!", async function () {
+    const { owner, whaleA, whaleB, auditor, pool, poolAddr } = await deployFixture();
+    for (let i = 0; i < 2; i++) {
+      const encA = await fhevm.createEncryptedInput(poolAddr, whaleA.address).addBool(true).add64(1_000_000n).add64(620_000_000n).encrypt();
+      await pool.connect(whaleA).submitBlindOrder(encA.handles[0], encA.handles[1], encA.handles[2], encA.inputProof);
+      const encB = await fhevm.createEncryptedInput(poolAddr, whaleB.address).addBool(false).add64(1_000_000n).add64(580_000_000n).encrypt();
+      await pool.connect(whaleB).submitBlindOrder(encB.handles[0], encB.handles[1], encB.handles[2], encB.inputProof);
+    }
+    await pool.connect(owner).requestBatchSettlement(1);
+    const meta = await pool.getBatchMeta(1);
+    const pubDec = await fhevm.publicDecrypt([meta.feasibleHandle]);
+    await pool.finalizeBatchSettlement(1, pubDec.clearValues[meta.feasibleHandle], pubDec.decryptionProof);
+
+    await expect(
+      pool.connect(owner).grantBatchAnalyticsAccess(1, auditor.address)
+    ).to.be.revertedWithCustomError(pool, "InsufficientAnonymitySet");
   });
 });

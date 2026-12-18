@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "OblivionPool v3.3 — Encrypted-Direction FHE CoW Dark Pool on BNB Chain",
+  title: "OblivionPool v3.4 — Encrypted-Direction FHE CoW Dark Pool on BNB Chain",
   description:
     "Red-Team Hardened Multi-Party CoW Netting Dark Pool & Hidden LP Inventory Engine powered by Zama Protocol (FHEVM) + OpenZeppelin ERC-7984 on BNB Smart Chain Testnet.",
 };

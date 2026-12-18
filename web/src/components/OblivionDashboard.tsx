@@ -380,6 +380,22 @@ const AUDIT_FIXES = [
       "openNextBatch() derives oraclePrice directly from on-chain Chainlink feedScaled (0% owner price discretion -> kills +-2% ping-pong) and grantBatchAnalyticsAccess() unlocks ONLY direction-blind totalFeeQuote (keeping matchedBase & netBaseImbalance sealed).",
     test: "Test #16 PASS — Directional flow handles remain Zama ACL-sealed against analytics auditors",
   },
+  {
+    id: "#17",
+    severity: "HIGH",
+    title: "Open-Batch LP Withdrawal Lock (Anti-1-Bit Direction & Last-Look Cherry-Picking)",
+    detail:
+      "lpRemoveQuote() and lpRemoveBase() revert with BatchHasActiveOrders() whenever the current Open batch has orderCount > 0, preventing LP from draining one side mid-batch to probe encrypted isBuy via 1-bit feasibility or cherry-pick profitable batches.",
+    test: "Test #17 PASS — Mid-batch LP withdrawal reverted cleanly with BatchHasActiveOrders",
+  },
+  {
+    id: "#18",
+    severity: "HIGH",
+    title: "Settlement-Time Chainlink Deviation Guard & Unique-Trader k-Anonymity",
+    detail:
+      "requestBatchSettlement() re-verifies live Chainlink spot vs b.oraclePrice (auto-refunding stale-oracle arbitrage batches!) and grantBatchAnalyticsAccess() enforces uniqueTraderCount >= 4 (killing 1-wallet dummy-order stuffing).",
+    test: "Test #18 PASS — 2-wallet 4-order stuffing rejected with InsufficientAnonymitySet",
+  },
 ];
 
 export default function OblivionDashboard() {
@@ -588,7 +604,7 @@ export default function OblivionDashboard() {
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-lg font-bold tracking-tight text-white">OblivionPool</h1>
                 <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                  v3.3 FHEVM
+                  v3.4 FHEVM
                 </span>
                 <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                   BSC Testnet · 97
@@ -712,8 +728,8 @@ export default function OblivionDashboard() {
               <span>Security Audit</span>
               <ShieldCheck className="h-4 w-4 text-emerald-400" />
             </div>
-            <div className="mt-1.5 text-2xl font-bold text-white">16 Fixes</div>
-            <div className="mt-1 text-[11px] text-emerald-300/80">16/16 Tests + Sourcify Verified</div>
+            <div className="mt-1.5 text-2xl font-bold text-white">18 Fixes</div>
+            <div className="mt-1 text-[11px] text-emerald-300/80">18/18 Tests + Sourcify Verified</div>
           </div>
         </section>
 
@@ -723,7 +739,7 @@ export default function OblivionDashboard() {
             { id: "arena" as TabKey, label: "MEV Forensics vs FHE Arena", icon: EyeOff },
             { id: "desk" as TabKey, label: "Live Blind Desk & 1-Click KMS Settle", icon: Zap },
             { id: "compliance" as TabKey, label: "Live Zama ACL & EIP-712 Decrypt", icon: Lock },
-            { id: "audit" as TabKey, label: "Confidentiality Matrix & 16-Fix Audit", icon: ShieldCheck },
+            { id: "audit" as TabKey, label: "Confidentiality Matrix & 18-Fix Audit", icon: ShieldCheck },
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -1789,7 +1805,7 @@ export default function OblivionDashboard() {
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="h-5 w-5 text-emerald-400" />
                   <h2 className="text-lg font-bold text-white">
-                    Red-Team Security Audit Log (16 Fixes Verified by 16/16 Adversarial FHEVM Hardhat Tests)
+                    Red-Team Security Audit Log (18 Fixes Verified by 18/18 Adversarial FHEVM Hardhat Tests)
                   </h2>
                 </div>
                 <span className="rounded-full border border-emerald-400/30 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-300">

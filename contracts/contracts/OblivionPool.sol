@@ -16,7 +16,7 @@ interface IAggregatorV3 {
 }
 
 /**
- * @title OblivionPool v3.2 (Round-3 Red-Team Hardened)
+ * @title OblivionPool v3.4 (Round-6 Red-Team Hardened)
  * @notice First-Principles Multi-Party Encrypted-Direction CoW Netting Dark Pool & Hidden LP
  *         Inventory Engine built on Zama Protocol (FHEVM) + OpenZeppelin ERC-7984 for BNB Chain.
  *
@@ -71,6 +71,7 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         uint64 closesAt;
         uint64 settlementRequestedAt;
         uint32 orderCount;
+        uint32 uniqueTraderCount;
         BatchState state;
         euint64 totalBuyBase;
         euint64 totalSellBase;
@@ -155,6 +156,7 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     error StalePriceFeed();
     error TraderBatchLimitExceeded();
     error InsufficientAnonymitySet();
+    error BatchHasActiveOrders();
 
     modifier onlyLpTreasury() {
         if (msg.sender != lpTreasury) revert NotLpTreasury();
@@ -310,6 +312,10 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         bytes calldata inputProof
     ) external onlyLpTreasury nonReentrant returns (euint64 sent) {
         if (activePendingBatches != 0) revert PendingBatchesExist();
+        // Round-6 HIGH-1 FIX: Block LP liquidity withdrawal while the current open batch holds active orders
+        // (kills unilateral 1-bit `isBuy` direction extraction & LP last-look cherry-picking!).
+        Batch storage curB = _batches[currentBatchId];
+        if (curB.state == BatchState.Open && curB.orderCount > 0) revert BatchHasActiveOrders();
         euint64 req = FHE.fromExternal(encAmount, inputProof);
         euint64 toSend = FHE.select(FHE.le(req, _lpInventoryQuote), req, FHE.asEuint64(0));
 
@@ -327,6 +333,9 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         bytes calldata inputProof
     ) external onlyLpTreasury nonReentrant returns (euint64 sent) {
         if (activePendingBatches != 0) revert PendingBatchesExist();
+        // Round-6 HIGH-1 FIX: Block LP liquidity withdrawal while the current open batch holds active orders!
+        Batch storage curB = _batches[currentBatchId];
+        if (curB.state == BatchState.Open && curB.orderCount > 0) revert BatchHasActiveOrders();
         euint64 req = FHE.fromExternal(encAmount, inputProof);
         euint64 toSend = FHE.select(FHE.le(req, _lpInventoryBase), req, FHE.asEuint64(0));
 
@@ -368,6 +377,9 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         }
         if (traderOrdersInBatch[batchId][msg.sender] >= MAX_ORDERS_PER_TRADER_PER_BATCH) {
             revert TraderBatchLimitExceeded();
+        }
+        if (traderOrdersInBatch[batchId][msg.sender] == 0) {
+            b.uniqueTraderCount += 1;
         }
         traderOrdersInBatch[batchId][msg.sender] += 1;
 
@@ -458,6 +470,31 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
             revert BatchStillOpen();
         }
         if (b.orderCount == 0) revert EmptyBatch();
+
+        // Round-6 HIGH-2 FIX: Re-verify live Chainlink spot price at settlement time!
+        // If live spot drifted > priceFeedMaxDeviationBps from `b.oraclePrice` (or feed is stale),
+        // auto-refund the batch instead of letting stale-oracle arbitrageurs drain Hidden LP!
+        if (address(priceFeed) != address(0)) {
+            (, int256 answer, , uint256 updatedAt, ) = priceFeed.latestRoundData();
+            bool feedStale = answer <= 0 || updatedAt == 0 || block.timestamp > updatedAt + priceFeedMaxStaleness;
+            bool deviated = feedStale;
+            if (!feedStale) {
+                uint8 dec = priceFeed.decimals();
+                uint256 feedScaled = dec >= 6
+                    ? uint256(answer) / (10 ** (dec - 6))
+                    : uint256(answer) * (10 ** (6 - dec));
+                uint256 minAllowed = (feedScaled * (BPS_DENOMINATOR - priceFeedMaxDeviationBps)) / BPS_DENOMINATOR;
+                uint256 maxAllowed = (feedScaled * (BPS_DENOMINATOR + priceFeedMaxDeviationBps)) / BPS_DENOMINATOR;
+                if (uint256(b.oraclePrice) < minAllowed || uint256(b.oraclePrice) > maxAllowed) {
+                    deviated = true;
+                }
+            }
+            if (deviated) {
+                b.state = BatchState.Refunded;
+                emit BatchFinalized(batchId, false);
+                return bytes32(0);
+            }
+        }
 
         // Homomorphic CoW Netting across all mutually-distrusting traders
         euint64 matched = FHE.min(b.totalBuyBase, b.totalSellBase);
@@ -728,11 +765,11 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         if (auditor == address(0)) revert ZeroAddress();
         Batch storage b = _batches[batchId];
         if (b.state != BatchState.Settled) revert BatchNotFinalized();
-        // Round-3 HIGH-2 + Round-4 HIGH-2 FIX:
-        // 1. Enforce k-anonymity floor (MIN_ANALYTICS_K = 4)
-        // 2. Disclose ONLY direction-blind `totalFeeQuote` (NEVER `matchedBase` or `netBaseImbalance`),
-        //    so even a 1-probe + 2-dummy-order adversary leaks 0 bits of any victim's `ebool isBuy`!
-        if (b.orderCount < MIN_ANALYTICS_K) revert InsufficientAnonymitySet();
+        // Round-3 HIGH-2 + Round-4 HIGH-2 + Round-6 MED-1 FIX:
+        // 1. Enforce k-anonymity floor on UNIQUE traders (`uniqueTraderCount >= MIN_ANALYTICS_K = 4`),
+        //    defeating 1-wallet 3-dummy-order stuffing!
+        // 2. Disclose ONLY direction-blind `totalFeeQuote` (NEVER `matchedBase` or `netBaseImbalance`).
+        if (b.uniqueTraderCount < MIN_ANALYTICS_K) revert InsufficientAnonymitySet();
         FHE.allow(b.totalFeeQuote, auditor);
         emit BatchAuditGranted(batchId, auditor);
     }

@@ -9,7 +9,8 @@ export const maxDuration = 60;
 
 const ACL_ABI = ["function isAllowed(bytes32 handle, address account) view returns (bool)"];
 const MEV_ATTACKER_ADDR = "0x000000000000000000000000000000000000dEaD";
-let lastDecryptMs = 0;
+let lastOrderDecryptMs = 0;
+let lastLpDecryptMs = 0;
 
 function timingSafeEqualStr(a: string, b: string): boolean {
   const ab = Buffer.from(a, "utf8");
@@ -103,7 +104,9 @@ export async function GET(req: NextRequest) {
         );
       }
       const nowMs = Date.now();
-      if (nowMs - lastDecryptMs < 2_000) {
+      // Round-6 LOW-MEDIUM FIX: Separate rate-limit buckets so public ?decrypt=order0 can NEVER DoS authenticated ?decrypt=lp!
+      const prevBucketMs = lpAuthorized ? lastLpDecryptMs : lastOrderDecryptMs;
+      if (nowMs - prevBucketMs < 2_000) {
         return NextResponse.json(
           {
             ok: false,
@@ -121,7 +124,8 @@ export async function GET(req: NextRequest) {
           { status: 429 }
         );
       }
-      lastDecryptMs = nowMs;
+      if (lpAuthorized) lastLpDecryptMs = nowMs;
+      else lastOrderDecryptMs = nowMs;
       const rawKey = (process.env.RELAYER_PRIVATE_KEY || process.env.DEPLOYER_PRIVATE_KEY || "").trim();
       if (!rawKey) {
         return NextResponse.json({ ok: false, error: "Relayer key not configured for EIP-712 decrypt." }, { status: 503 });
