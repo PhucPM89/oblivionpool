@@ -6,6 +6,7 @@
 [![CI](https://github.com/PhucPM89/oblivionpool/actions/workflows/ci.yml/badge.svg)](https://github.com/PhucPM89/oblivionpool/actions/workflows/ci.yml)
 
 - **Live Web App (Vercel):** https://oblivionpool.vercel.app
+- **YouTube Live Demo (OblivionPool v3.4 Demo (1080p, 2m51s)):** https://youtu.be/eVI9B6ZJe8Y
 - **OblivionPool v3.4 (BSC Testnet · Exact-Match Verified):** [`0x7b84b0542726B78972F4D3e4AF3E584DEcD661a2`](https://testnet.bscscan.com/address/0x7b84b0542726B78972F4D3e4AF3E584DEcD661a2) · [Sourcify Exact Match](https://repo.sourcify.dev/97/0x7b84b0542726B78972F4D3e4AF3E584DEcD661a2)
 - **cWBNB v3.4 (`ERC-7984` · Exact-Match Verified):** [`0xAbc71D1B29Bbe3f679b2e2b61Fb9EfA907137840`](https://testnet.bscscan.com/address/0xAbc71D1B29Bbe3f679b2e2b61Fb9EfA907137840) · [Sourcify Exact Match](https://repo.sourcify.dev/97/0xAbc71D1B29Bbe3f679b2e2b61Fb9EfA907137840)
 - **Zama Official `cUSDCMock` (`ERC-7984`):** [`0xbD875FBC6048461f703691793049Da082CeF9e78`](https://testnet.bscscan.com/address/0xbD875FBC6048461f703691793049Da082CeF9e78)
