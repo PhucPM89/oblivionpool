@@ -36,7 +36,7 @@ async function main() {
   const provider = new ethers.JsonRpcProvider(ZAMA_BSC_TESTNET.rpcUrl);
   const deployer = new ethers.Wallet(process.env.DEPLOYER_PRIVATE_KEY, provider);
   const balBefore = await provider.getBalance(deployer.address);
-  console.log("=== OblivionPool v4.0 — BSC Testnet Deployment ===");
+  console.log("=== OblivionPool v5.0 — BSC Testnet Deployment ===");
   console.log("Deployer:", deployer.address, "| Balance:", ethers.formatEther(balBefore), "tBNB");
 
   const cl = new ethers.Contract(
@@ -67,10 +67,10 @@ async function main() {
     deployer.address
   );
   const deployTx = pool.deploymentTransaction();
-  console.log("OblivionPool v4.0 deploy tx:", deployTx.hash);
+  console.log("OblivionPool v5.0 deploy tx:", deployTx.hash);
   await pool.waitForDeployment();
   const poolAddr = await pool.getAddress();
-  console.log("OblivionPool v4.0 deployed:", poolAddr);
+  console.log("OblivionPool v5.0 deployed:", poolAddr);
 
   const txFeed = await pool.setPriceFeed(CHAINLINK_BNB_USD, 200n, 86400n);
   await txFeed.wait();
@@ -84,7 +84,7 @@ async function main() {
   const manifest = {
     network: "bscTestnet",
     chainId: 97,
-    version: "4.0.0",
+    version: "5.0.0",
     deployedAt: new Date().toISOString(),
     deployer: deployer.address,
     lpTreasury: deployer.address,
@@ -97,7 +97,7 @@ async function main() {
       chainlinkBnbUsd: CHAINLINK_BNB_USD,
     },
     deployTxs: {
-      oblivionPoolV4: deployTx.hash,
+      oblivionPoolV5: deployTx.hash,
       bindChainlinkFeed: txFeed.hash,
     },
     initialParams: {

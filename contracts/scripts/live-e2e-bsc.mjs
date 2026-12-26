@@ -51,10 +51,10 @@ async function main() {
     ? new ethers.Wallet(process.env.TRADER_B_PRIVATE_KEY, provider)
     : ethers.Wallet.createRandom().connect(provider);
 
-  console.log("=== OblivionPool v2.0 — Live BSC Testnet + Zama KMS E2E Proof ===");
+  console.log("=== OblivionPool v5.0 — Live BSC Testnet + Zama KMS E2E Proof ===");
   console.log("Deployer / LP / Trader A:", deployer.address);
-  console.log("Trader B (Counterparty): ", traderB.address);
-  console.log("OblivionPool:            ", manifest.contracts.oblivionPool);
+  console.log("Trader B / AI-Agent:     ", traderB.address);
+  console.log("OblivionPool v5.0:       ", manifest.contracts.oblivionPool);
   console.log("cUSDCMock (Official):    ", manifest.contracts.cQuote_cUSDCMock);
   console.log("cWBNB:                   ", manifest.contracts.cBase_cWBNB);
 
@@ -82,12 +82,12 @@ async function main() {
 
   const txs = {};
 
-  // 1. Fund Trader B with 0.01 tBNB for gas
+  // 1. Fund Trader B / AI Agent with 0.004 tBNB for gas
   const bBal = await provider.getBalance(traderB.address);
-  if (bBal < ethers.parseEther("0.008")) {
+  if (bBal < ethers.parseEther("0.0035")) {
     const r = await waitTx(
-      deployer.sendTransaction({ to: traderB.address, value: ethers.parseEther("0.01") }),
-      "Fund Trader B gas (0.01 tBNB)"
+      deployer.sendTransaction({ to: traderB.address, value: ethers.parseEther("0.004") }),
+      "Fund Trader B / AI Agent gas (0.004 tBNB)"
     );
     txs.fundTraderB = r.hash;
   }
@@ -132,23 +132,40 @@ async function main() {
   const bBEnc = await fhe.createEncryptedInput(poolAddr, traderB.address).add64(12_000_000n).encrypt();
   txs.depositBaseB = (await waitTx(pool.connect(traderB).depositBase(bBEnc.handles[0], bBEnc.inputProof), "Trader B depositBase(12.00 cWBNB)")).hash;
 
-  // 7. Submit Multi-Party Encrypted-Direction Blind Orders (Batch #1) using live Chainlink oracle price!
-  const batchOracle = BigInt(manifest.initialParams.oraclePrice || "450000000");
-  const buyLimit = batchOracle + 30_000_000n;
-  const sellLimit = batchOracle > 30_000_000n ? batchOracle - 30_000_000n : 1_000_000n;
-  console.log(`\nSubmitting Multi-Party Encrypted-Direction Blind Orders (oracle=$${(Number(batchOracle)/1e6).toFixed(2)})...`);
+  // 7. v5.0 Encrypted AI-Agent Spend-Cap Delegation (Treasury = Trader A, Agent = Trader B)
+  // Cap = 1,000 cUSDC / 1.00 cWBNB per batch -> prompt-injected 10 cWBNB order silently clamps to 0!
+  console.log("\nConfiguring v5.0 Encrypted AI-Agent Spend Cap...");
+  const capUntil = Math.floor(Date.now() / 1000) + 3600;
+  const capEnc = await fhe
+    .createEncryptedInput(poolAddr, deployer.address)
+    .add64(1_000_000_000n)
+    .add64(1_000_000n)
+    .encrypt();
+  txs.setAgentCap = (
+    await waitTx(
+      pool.setAgentEncryptedCap(traderB.address, capEnc.handles[0], capEnc.handles[1], capUntil, capEnc.inputProof),
+      "setAgentEncryptedCap(Agent=TraderB, cap=1,000 cUSDC / 1 cWBNB)"
+    )
+  ).hash;
+
+  // 8. Submit Multi-Party Encrypted-Direction Blind Orders (Batch #1) + Prompt-Injected Over-Cap Agent Order!
+  const ticks = await pool.getBatchTickPrices(1);
+  const batchOracle = BigInt(manifest.initialParams.oraclePrice || "462000000");
+  const buyLimit = BigInt(ticks[4]); // Willing to buy up to highest tick p_4 -> gets uniform price improvement!
+  const sellLimit = BigInt(ticks[0]); // Willing to sell down to lowest tick p_0
+  console.log(`\nSubmitting v5.0 Blind Orders on 5-tick grid [${ticks.map((t) => "$" + (Number(t) / 1e6).toFixed(0)).join(", ")}]...`);
+
   const ordA = await fhe
     .createEncryptedInput(poolAddr, deployer.address)
     .addBool(true)
     .add64(10_000_000n)
     .add64(buyLimit)
     .encrypt();
-  txs.submitBlindOrderA = (
-    await waitTx(
-      pool.submitBlindOrder(ordA.handles[0], ordA.handles[1], ordA.handles[2], ordA.inputProof),
-      "Trader A submitBlindOrder (ENCRYPTED BUY 10 cWBNB)"
-    )
-  ).hash;
+  const rcptA = await waitTx(
+    pool.submitBlindOrder(ordA.handles[0], ordA.handles[1], ordA.handles[2], ordA.inputProof),
+    "Trader A submitBlindOrder (ENCRYPTED BUY 10 cWBNB)"
+  );
+  txs.submitBlindOrderA = rcptA.hash;
 
   const ordB = await fhe
     .createEncryptedInput(poolAddr, traderB.address)
@@ -156,32 +173,55 @@ async function main() {
     .add64(9_000_000n)
     .add64(sellLimit)
     .encrypt();
-  txs.submitBlindOrderB = (
-    await waitTx(
-      pool.connect(traderB).submitBlindOrder(ordB.handles[0], ordB.handles[1], ordB.handles[2], ordB.inputProof),
-      "Trader B submitBlindOrder (ENCRYPTED SELL 9 cWBNB)"
-    )
-  ).hash;
+  const rcptB = await waitTx(
+    pool.connect(traderB).submitBlindOrder(ordB.handles[0], ordB.handles[1], ordB.handles[2], ordB.inputProof),
+    "Trader B submitBlindOrder (ENCRYPTED SELL 9 cWBNB)"
+  );
+  txs.submitBlindOrderB = rcptB.hash;
 
-  // 8. Request Multi-Party CoW Netting & 1-Bit KMS Public Decryption
-  console.log("\nTriggering Homomorphic CoW Netting & 1-Bit KMS Public Decryption...");
+  // Prompt-injected AI-Agent attempts 10 cWBNB Buy for Treasury (> 1,000 cUSDC encrypted cap) -> silently clamped to 0!
+  const ordAgentAttack = await fhe
+    .createEncryptedInput(poolAddr, traderB.address)
+    .addBool(true)
+    .add64(10_000_000n)
+    .add64(buyLimit)
+    .encrypt();
+  const rcptAgent = await waitTx(
+    pool
+      .connect(traderB)
+      .submitBlindOrderFor(
+        deployer.address,
+        ordAgentAttack.handles[0],
+        ordAgentAttack.handles[1],
+        ordAgentAttack.handles[2],
+        ordAgentAttack.inputProof
+      ),
+    "AI-Agent submitBlindOrderFor(Treasury, OVER-CAP 10 cWBNB -> SILENTLY CLAMPED TO 0)"
+  );
+  txs.submitAgentOverCapClamped = rcptAgent.hash;
+  console.log(
+    `  [SIDE-CHANNEL AUDIT] Gas used: Buy=${rcptA.gasUsed} | Sell=${rcptB.gasUsed} | AgentClamped=${rcptAgent.gasUsed} | Logs=${rcptA.logs.length}/${rcptB.logs.length}/${rcptAgent.logs.length}`
+  );
+
+  // 9. Request O(5) Homomorphic Uniform Clearing Price + Avellaneda-Stoikov Skew + 6-Bit Packed KMS Outcome
+  console.log("\nTriggering O(5) Homomorphic Uniform Clearing + 6-Bit KMS Public Decryption...");
   txs.requestBatchSettlement = (
     await waitTx(pool.requestBatchSettlement(1), "requestBatchSettlement(Batch #1)")
   ).hash;
 
   const meta = await pool.getBatchMeta(1);
-  const feasibleHandle = meta.feasibleHandle;
-  console.log("  Batch #1 feasibleHandle:", feasibleHandle);
+  const outcomeHandle = meta.outcomeHandle;
+  console.log("  Batch #1 packed 6-bit outcomeHandle:", outcomeHandle);
 
-  // 9. Poll Zama KMS Relayer for cryptographic 1-bit public decryption proof
-  console.log("Waiting for Zama KMS threshold decryption of 1-bit feasibleHandle...");
+  // 10. Poll Zama KMS Relayer for cryptographic 6-bit public decryption proof
+  console.log("Waiting for Zama KMS threshold decryption of packed 6-bit outcomeHandle...");
   let pubDec = null;
-  for (let attempt = 1; attempt <= 30; attempt++) {
+  for (let attempt = 1; attempt <= 36; attempt++) {
     try {
-      pubDec = await fhe.publicDecrypt([feasibleHandle]);
+      pubDec = await fhe.publicDecrypt([outcomeHandle]);
       if (pubDec && pubDec.decryptionProof) break;
     } catch (e) {
-      console.log(`  Attempt ${attempt}/30 waiting for Zama KMS (${(e.message || String(e)).slice(0, 90)})...`);
+      console.log(`  Attempt ${attempt}/36 waiting for Zama KMS (${(e.message || String(e)).slice(0, 90)})...`);
     }
     await sleep(5000);
   }
@@ -189,29 +229,37 @@ async function main() {
     throw new Error("Timed out waiting for Zama KMS publicDecrypt!");
   }
 
-  const clearFeasible = Boolean(
-    pubDec.clearValues?.[feasibleHandle] ??
-      pubDec.clearValues?.[feasibleHandle.toLowerCase()] ??
-      Object.values(pubDec.clearValues || {})[0]
+  const rawVal =
+    pubDec.clearValues?.[outcomeHandle] ??
+    pubDec.clearValues?.[outcomeHandle.toLowerCase()] ??
+    Object.values(pubDec.clearValues || {})[0];
+  const packedOutcome = Number(rawVal);
+  const clearingTick = packedOutcome >> 3;
+  const heavyScaleQuart = packedOutcome & 7;
+  console.log(
+    `  Zama KMS Decrypted packedOutcome=${packedOutcome} -> clearingTick=${clearingTick} ($${(Number(ticks[clearingTick]) / 1e6).toFixed(2)}), heavyScaleQuart=${heavyScaleQuart}/4 (${heavyScaleQuart * 25}%)`
   );
-  console.log("  Zama KMS Decrypted 1-Bit feasible =", clearFeasible);
   console.log("  KMS decryptionProof bytes =", (pubDec.decryptionProof.length - 2) / 2);
 
-  // 10. Finalize Batch #1 on-chain via FHE.checkSignatures!
+  // 11. Finalize Batch #1 on-chain via FHE.checkSignatures!
   txs.finalizeBatchSettlement = (
     await waitTx(
-      pool.finalizeBatchSettlement(1, clearFeasible, pubDec.decryptionProof),
-      "finalizeBatchSettlement(Batch #1) with KMS checkSignatures!"
+      pool.finalizeBatchSettlement(1, packedOutcome, pubDec.decryptionProof),
+      "finalizeBatchSettlement(Batch #1) with Zama KMS FHE.checkSignatures!"
     )
   ).hash;
 
-  // 11. Both Traders claim encrypted settlement outputs
+  // 12. Traders claim encrypted settlement outputs (including clamped-0 agent order)
   txs.claimOrderA = (await waitTx(pool.claimOrder(1, 0), "Trader A claimOrder(1, 0)")).hash;
   txs.claimOrderB = (await waitTx(pool.connect(traderB).claimOrder(1, 1), "Trader B claimOrder(1, 1)")).hash;
+  txs.claimOrderAgentClamped = (await waitTx(pool.claimOrder(1, 2), "Treasury claimOrder(1, 2) [Clamped-0 Agent Order]")).hash;
 
-  // 12. Open Batch #2 for 7 days at live Chainlink oracle price (respects MAX_BATCH_DURATION = 7 days & on-chain Chainlink band!)
-  txs.openBatch2 = (
-    await waitTx(pool.openNextBatch(batchOracle, BigInt(86400 * 7)), "openNextBatch(Batch #2, 7d live window)")
+  // 13. v5.0 PERMISSIONLESS Chainlink Batch Rollover by non-owner Trader B!
+  txs.openBatch2Permissionless = (
+    await waitTx(
+      pool.connect(traderB).openNextBatch(0n, BigInt(86400 * 7)),
+      "PERMISSIONLESS non-owner openNextBatch(0, 7d) derived live from Chainlink BNB/USD!"
+    )
   ).hash;
 
   manifest.liveE2E = {
@@ -220,11 +268,22 @@ async function main() {
     traderB: traderB.address,
     batchId: 1,
     oraclePrice: batchOracle.toString(),
-    orderA: `ENCRYPTED BUY 10.00 cWBNB (limit <= $${(Number(buyLimit)/1e6).toFixed(2)})`,
-    orderB: `ENCRYPTED SELL 9.00 cWBNB (limit >= $${(Number(sellLimit)/1e6).toFixed(2)})`,
-    cowNettingEfficiency: "90.0% P2P Matched (9.00 cWBNB), 1.00 cWBNB absorbed by Hidden LP",
-    feasibleHandle,
-    kmsDecryptedFeasibleBit: clearFeasible,
+    clearingTick,
+    clearingPrice: ticks[clearingTick].toString(),
+    heavyScaleQuart,
+    orderA: `ENCRYPTED BUY 10.00 cWBNB (limit <= $${(Number(buyLimit) / 1e6).toFixed(2)})`,
+    orderB: `ENCRYPTED SELL 9.00 cWBNB (limit >= $${(Number(sellLimit) / 1e6).toFixed(2)})`,
+    agentAttackOrder: "PROMPT-INJECTED AI AGENT BUY 10.00 cWBNB (> 1,000 cUSDC encrypted cap) -> SILENTLY CLAMPED TO 0",
+    gasInvariance: {
+      buyGas: rcptA.gasUsed.toString(),
+      sellGas: rcptB.gasUsed.toString(),
+      agentClampedGas: rcptAgent.gasUsed.toString(),
+      buyLogCount: rcptA.logs.length,
+      sellLogCount: rcptB.logs.length,
+      agentClampedLogCount: rcptAgent.logs.length,
+    },
+    outcomeHandle,
+    kmsDecryptedPackedOutcome: packedOutcome,
     kmsProofBytes: (pubDec.decryptionProof.length - 2) / 2,
     txs,
   };

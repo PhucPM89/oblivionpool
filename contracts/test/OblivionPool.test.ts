@@ -495,4 +495,78 @@ describe("OblivionPool v4.0 — First-Principles Encrypted Call-Auction Dark Poo
       "InvalidOutcome"
     );
   });
+
+  it("15. [v5.0 ANNIHILATION] Encrypted AI-Agent Spend-Cap Delegation Clamps Prompt-Injected Over-Cap Order to 0 While In-Cap Order Fills", async function () {
+    const { owner, whaleA, whaleB, attacker, pool, poolAddr } = await deployFixture();
+    // Whale A (treasury) delegates trading to AI Agent (`attacker` signer) with encrypted cap: max $1,500 cUSDC quote & 2 cWBNB base per batch!
+    const expiry = Math.floor(Date.now() / 1000) + 86_400;
+    const capEnc = await fhevm
+      .createEncryptedInput(poolAddr, whaleA.address)
+      .add64(1_500_000_000n) // $1,500 max quote per batch
+      .add64(2_000_000n) // 2.00 cWBNB max base per batch
+      .encrypt();
+    await pool.connect(whaleA).setAgentEncryptedCap(attacker.address, capEnc.handles[0], capEnc.handles[1], expiry, capEnc.inputProof);
+
+    // Order 0 (In-Cap): AI Agent buys 2.00 cWBNB @ $600 (~$1,201.20 <= $1,500 cap) -> ACCEPTED!
+    const okOrd = await fhevm
+      .createEncryptedInput(poolAddr, attacker.address)
+      .addBool(true)
+      .add64(2_000_000n)
+      .add64(600_000_000n)
+      .encrypt();
+    await pool.connect(attacker).submitBlindOrderFor(whaleA.address, okOrd.handles[0], okOrd.handles[1], okOrd.handles[2], okOrd.inputProof);
+
+    // Order 1 (Prompt-Injection Attack!): AI Agent tries to drain $6,000 (10 cWBNB Buy) -> SILENTLY CLAMPED TO 0 LOTS (0 leak, 0 drain!)
+    const drainOrd = await fhevm
+      .createEncryptedInput(poolAddr, attacker.address)
+      .addBool(true)
+      .add64(10_000_000n)
+      .add64(600_000_000n)
+      .encrypt();
+    await pool.connect(attacker).submitBlindOrderFor(whaleA.address, drainOrd.handles[0], drainOrd.handles[1], drainOrd.handles[2], drainOrd.inputProof);
+
+    expect(
+      await fhevm.userDecryptEuint(FhevmType.euint64, (await pool.getOrderMeta(1, 0)).lotCount, poolAddr, whaleA)
+    ).to.equal(500n); // 2_000_000 / 4_000 = 500 lots filled!
+    expect(
+      await fhevm.userDecryptEuint(FhevmType.euint64, (await pool.getOrderMeta(1, 1)).lotCount, poolAddr, whaleA)
+    ).to.equal(0n); // Prompt-injected drain silently clamped to 0!
+
+    // Revoking agent immediately blocks further delegated calls
+    await pool.connect(whaleA).revokeAgentCap(attacker.address);
+    await expect(
+      pool.connect(attacker).submitBlindOrderFor(whaleA.address, okOrd.handles[0], okOrd.handles[1], okOrd.handles[2], okOrd.inputProof)
+    ).to.be.revertedWithCustomError(pool, "UnauthorizedAgent");
+    expect(owner.address).to.not.equal(whaleB.address);
+  });
+
+  it("16. [v5.0 ANNIHILATION] Permissionless Chainlink Batch Rollover + Constant Event-Log Side-Channel Invariance (Buy === Sell === Clamped-0)", async function () {
+    const { lp, whaleA, whaleB, attacker, pool, poolAddr } = await deployFixture();
+    // Bind Chainlink feed so ANYONE can roll over batches permissionlessly (zero admin liveness risk!)
+    const MockFeed = await ethers.getContractFactory("MockAggregatorV3");
+    const feed = await MockFeed.deploy(8, 600_00000000n);
+    await feed.waitForDeployment();
+    await pool.connect(lp).setPriceFeed(await feed.getAddress(), 200n, 86_400n);
+
+    // Measure logs on Buy vs Sell vs Clamped-0 (all emit identical log count & BlindOrderSubmitted topic!)
+    const rcptBuy = await (await submitOrder(pool, poolAddr, whaleA, true, 1_000_000n, 600_000_000n)).wait();
+    const rcptSell = await (await submitOrder(pool, poolAddr, whaleB, false, 1_000_000n, 600_000_000n)).wait();
+    const rcptZero = await (await submitOrder(pool, poolAddr, attacker, true, 100_000_000n, 600_000_000n)).wait(); // exceeds attacker's 10 cUSDC -> clamped 0!
+    expect(rcptBuy.logs.length).to.equal(rcptSell.logs.length);
+    expect(rcptSell.logs.length).to.equal(rcptZero.logs.length);
+
+    // Expire batch & test permissionless rollover by non-owner (`attacker`) after settlement/expiry
+    await ethers.provider.send("evm_increaseTime", [3601]);
+    await ethers.provider.send("evm_mine", []);
+    await pool.connect(attacker).requestBatchSettlement(1);
+    const meta = await pool.getBatchMeta(1);
+    const pubDec = await fhevm.publicDecrypt([meta.outcomeHandle]);
+    const packed = Number(pubDec.clearValues[meta.outcomeHandle as `0x${string}`]);
+    await pool.connect(attacker).finalizeBatchSettlement(1, packed, pubDec.decryptionProof);
+
+    // Non-owner spam (<60s duration) rejected; valid >=60s permissionless rollover SUCCEEDS!
+    await expect(pool.connect(attacker).openNextBatch(0n, 10n)).to.be.revertedWithCustomError(pool, "InvalidDuration");
+    await pool.connect(attacker).openNextBatch(0n, 3600n);
+    expect(await pool.currentBatchId()).to.equal(2n);
+  });
 });

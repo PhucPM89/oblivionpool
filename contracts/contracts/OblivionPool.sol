@@ -131,10 +131,22 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     euint64 private _lpInventoryQuote;
     euint64 private _lpInventoryBase;
 
+    struct AgentCap {
+        euint64 maxQuotePerBatch;
+        euint64 maxBasePerBatch;
+        uint64 expiresAt;
+        bool active;
+    }
+
     // Batches & encrypted orders
     mapping(uint256 => Batch) private _batches;
     mapping(uint256 => mapping(uint256 => EncryptedOrder)) private _orders;
     mapping(uint256 => mapping(address => uint32)) public traderOrdersInBatch;
+
+    // v5.0 Encrypted AI-Agent Spend-Cap Delegation (defeats prompt-injection treasury drain!)
+    mapping(address => mapping(address => AgentCap)) private _agentCaps;
+    mapping(uint256 => mapping(address => mapping(address => euint64))) private _agentBatchQuoteSpent;
+    mapping(uint256 => mapping(address => mapping(address => euint64))) private _agentBatchBaseSpent;
 
     event VaultDeposited(address indexed user, bool indexed isQuote, euint64 encryptedAmount);
     event VaultWithdrawn(address indexed user, bool indexed isQuote, euint64 encryptedAmount);
@@ -161,6 +173,7 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     event OrderAuditGranted(uint256 indexed batchId, uint256 indexed orderIndex, address indexed auditor);
     event BatchAuditGranted(uint256 indexed batchId, address indexed auditor);
     event FeeUpdated(uint64 newFeeBps);
+    event AgentCapConfigured(address indexed treasury, address indexed agent, uint64 expiresAt, bool active);
 
     error ZeroAddress();
     error InvalidPrice();
@@ -186,6 +199,8 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     error TraderBatchLimitExceeded();
     error InsufficientAnonymitySet();
     error BatchHasActiveOrders();
+    error UnauthorizedAgent();
+    error UnauthorizedRollover();
 
     modifier onlyLpTreasury() {
         _checkLpTreasury();
@@ -241,188 +256,191 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     // 1. Shielded Trader Vaults (Multi-Asset Pre-Funding -> Zero Direction Leak)
     // -------------------------------------------------------------------------
 
-    function depositQuote(
-        externalEuint64 encAmount,
-        bytes calldata inputProof
-    ) external nonReentrant returns (euint64 transferred) {
-        euint64 amount = FHE.fromExternal(encAmount, inputProof);
-        FHE.allowTransient(amount, address(cQuote));
-        transferred = cQuote.confidentialTransferFrom(msg.sender, address(this), amount);
-
-        euint64 nextBal = FHE.add(_orZero(_vaultQuote[msg.sender]), transferred);
-        _vaultQuote[msg.sender] = nextBal;
-        FHE.allowThis(nextBal);
-        FHE.allow(nextBal, msg.sender);
-
-        emit VaultDeposited(msg.sender, true, transferred);
+    function depositQuote(externalEuint64 encAmount, bytes calldata inputProof) external nonReentrant returns (euint64) {
+        return _depositVault(true, encAmount, inputProof);
     }
 
-    function depositBase(
-        externalEuint64 encAmount,
-        bytes calldata inputProof
-    ) external nonReentrant returns (euint64 transferred) {
-        euint64 amount = FHE.fromExternal(encAmount, inputProof);
-        FHE.allowTransient(amount, address(cBase));
-        transferred = cBase.confidentialTransferFrom(msg.sender, address(this), amount);
-
-        euint64 nextBal = FHE.add(_orZero(_vaultBase[msg.sender]), transferred);
-        _vaultBase[msg.sender] = nextBal;
-        FHE.allowThis(nextBal);
-        FHE.allow(nextBal, msg.sender);
-
-        emit VaultDeposited(msg.sender, false, transferred);
+    function depositBase(externalEuint64 encAmount, bytes calldata inputProof) external nonReentrant returns (euint64) {
+        return _depositVault(false, encAmount, inputProof);
     }
 
-    function withdrawQuote(
-        externalEuint64 encAmount,
-        bytes calldata inputProof
-    ) external nonReentrant returns (euint64 sent) {
+    function _depositVault(bool isQuote, externalEuint64 encAmount, bytes calldata inputProof) internal returns (euint64 transferred) {
+        IERC7984 token = isQuote ? cQuote : cBase;
+        mapping(address => euint64) storage book = isQuote ? _vaultQuote : _vaultBase;
+        euint64 amount = FHE.fromExternal(encAmount, inputProof);
+        FHE.allowTransient(amount, address(token));
+        transferred = token.confidentialTransferFrom(msg.sender, address(this), amount);
+        euint64 nextBal = FHE.add(_orZero(book[msg.sender]), transferred);
+        book[msg.sender] = nextBal;
+        FHE.allowThis(nextBal);
+        FHE.allow(nextBal, msg.sender);
+        emit VaultDeposited(msg.sender, isQuote, transferred);
+    }
+
+    function withdrawQuote(externalEuint64 encAmount, bytes calldata inputProof) external nonReentrant returns (euint64) {
+        return _withdrawVault(true, encAmount, inputProof);
+    }
+
+    function withdrawBase(externalEuint64 encAmount, bytes calldata inputProof) external nonReentrant returns (euint64) {
+        return _withdrawVault(false, encAmount, inputProof);
+    }
+
+    function _withdrawVault(bool isQuote, externalEuint64 encAmount, bytes calldata inputProof) internal returns (euint64 sent) {
+        IERC7984 token = isQuote ? cQuote : cBase;
+        mapping(address => euint64) storage book = isQuote ? _vaultQuote : _vaultBase;
         euint64 req = FHE.fromExternal(encAmount, inputProof);
-        euint64 cur = _orZero(_vaultQuote[msg.sender]);
+        euint64 cur = _orZero(book[msg.sender]);
         euint64 toSend = FHE.select(FHE.le(req, cur), req, FHE.asEuint64(0));
         euint64 nextBal = FHE.sub(cur, toSend);
-        _vaultQuote[msg.sender] = nextBal;
+        book[msg.sender] = nextBal;
         FHE.allowThis(nextBal);
         FHE.allow(nextBal, msg.sender);
-
-        FHE.allowTransient(toSend, address(cQuote));
-        sent = cQuote.confidentialTransfer(msg.sender, toSend);
-        emit VaultWithdrawn(msg.sender, true, sent);
-    }
-
-    function withdrawBase(
-        externalEuint64 encAmount,
-        bytes calldata inputProof
-    ) external nonReentrant returns (euint64 sent) {
-        euint64 req = FHE.fromExternal(encAmount, inputProof);
-        euint64 cur = _orZero(_vaultBase[msg.sender]);
-        euint64 toSend = FHE.select(FHE.le(req, cur), req, FHE.asEuint64(0));
-        euint64 nextBal = FHE.sub(cur, toSend);
-        _vaultBase[msg.sender] = nextBal;
-        FHE.allowThis(nextBal);
-        FHE.allow(nextBal, msg.sender);
-
-        FHE.allowTransient(toSend, address(cBase));
-        sent = cBase.confidentialTransfer(msg.sender, toSend);
-        emit VaultWithdrawn(msg.sender, false, sent);
+        FHE.allowTransient(toSend, address(token));
+        sent = token.confidentialTransfer(msg.sender, toSend);
+        emit VaultWithdrawn(msg.sender, isQuote, sent);
     }
 
     // -------------------------------------------------------------------------
     // 2. Hidden LP Treasury Reserve (Open-Batch Lock + Two-Step Handover)
     // -------------------------------------------------------------------------
 
-    function lpAddQuote(
-        externalEuint64 encAmount,
-        bytes calldata inputProof
-    ) external onlyLpTreasury nonReentrant returns (euint64 transferred) {
+    function lpAddQuote(externalEuint64 encAmount, bytes calldata inputProof) external onlyLpTreasury nonReentrant returns (euint64) {
+        return _lpAdd(true, encAmount, inputProof);
+    }
+
+    function lpAddBase(externalEuint64 encAmount, bytes calldata inputProof) external onlyLpTreasury nonReentrant returns (euint64) {
+        return _lpAdd(false, encAmount, inputProof);
+    }
+
+    function _lpAdd(bool isQuote, externalEuint64 encAmount, bytes calldata inputProof) internal returns (euint64 transferred) {
+        IERC7984 token = isQuote ? cQuote : cBase;
         euint64 amount = FHE.fromExternal(encAmount, inputProof);
-        FHE.allowTransient(amount, address(cQuote));
-        transferred = cQuote.confidentialTransferFrom(msg.sender, address(this), amount);
-
-        _lpInventoryQuote = FHE.add(_lpInventoryQuote, transferred);
-        FHE.allowThis(_lpInventoryQuote);
-        FHE.allow(_lpInventoryQuote, lpTreasury);
-
-        emit LpLiquidityAdded(msg.sender, true, transferred);
+        FHE.allowTransient(amount, address(token));
+        transferred = token.confidentialTransferFrom(msg.sender, address(this), amount);
+        euint64 nextInv = FHE.add(isQuote ? _lpInventoryQuote : _lpInventoryBase, transferred);
+        if (isQuote) _lpInventoryQuote = nextInv; else _lpInventoryBase = nextInv;
+        FHE.allowThis(nextInv);
+        FHE.allow(nextInv, lpTreasury);
+        emit LpLiquidityAdded(msg.sender, isQuote, transferred);
     }
 
-    function lpAddBase(
-        externalEuint64 encAmount,
-        bytes calldata inputProof
-    ) external onlyLpTreasury nonReentrant returns (euint64 transferred) {
-        euint64 amount = FHE.fromExternal(encAmount, inputProof);
-        FHE.allowTransient(amount, address(cBase));
-        transferred = cBase.confidentialTransferFrom(msg.sender, address(this), amount);
-
-        _lpInventoryBase = FHE.add(_lpInventoryBase, transferred);
-        FHE.allowThis(_lpInventoryBase);
-        FHE.allow(_lpInventoryBase, lpTreasury);
-
-        emit LpLiquidityAdded(msg.sender, false, transferred);
+    function lpRemoveQuote(externalEuint64 encAmount, bytes calldata inputProof) external onlyLpTreasury nonReentrant returns (euint64) {
+        return _lpRemove(true, encAmount, inputProof);
     }
 
-    function lpRemoveQuote(
-        externalEuint64 encAmount,
-        bytes calldata inputProof
-    ) external onlyLpTreasury nonReentrant returns (euint64 sent) {
-        if (activePendingBatches != 0) revert PendingBatchesExist();
-        Batch storage curB = _batches[currentBatchId];
-        if (curB.state == BatchState.Open && curB.orderCount > 0) revert BatchHasActiveOrders();
+    function lpRemoveBase(externalEuint64 encAmount, bytes calldata inputProof) external onlyLpTreasury nonReentrant returns (euint64) {
+        return _lpRemove(false, encAmount, inputProof);
+    }
 
+    function _lpRemove(bool isQuote, externalEuint64 encAmount, bytes calldata inputProof) internal returns (euint64 sent) {
+        _requireIdlePool();
+        IERC7984 token = isQuote ? cQuote : cBase;
+        euint64 curInv = isQuote ? _lpInventoryQuote : _lpInventoryBase;
         euint64 req = FHE.fromExternal(encAmount, inputProof);
-        euint64 toSend = FHE.select(FHE.le(req, _lpInventoryQuote), req, FHE.asEuint64(0));
-
-        _lpInventoryQuote = FHE.sub(_lpInventoryQuote, toSend);
-        FHE.allowThis(_lpInventoryQuote);
-        FHE.allow(_lpInventoryQuote, lpTreasury);
-
-        FHE.allowTransient(toSend, address(cQuote));
-        sent = cQuote.confidentialTransfer(msg.sender, toSend);
-        emit LpLiquidityRemoved(msg.sender, true, sent);
+        euint64 toSend = FHE.select(FHE.le(req, curInv), req, FHE.asEuint64(0));
+        euint64 nextInv = FHE.sub(curInv, toSend);
+        if (isQuote) _lpInventoryQuote = nextInv; else _lpInventoryBase = nextInv;
+        FHE.allowThis(nextInv);
+        FHE.allow(nextInv, lpTreasury);
+        FHE.allowTransient(toSend, address(token));
+        sent = token.confidentialTransfer(msg.sender, toSend);
+        emit LpLiquidityRemoved(msg.sender, isQuote, sent);
     }
 
-    function lpRemoveBase(
-        externalEuint64 encAmount,
+    // -------------------------------------------------------------------------
+    // 2B. v5.0 Encrypted AI-Agent Spend-Cap Delegation (Zero-Leak Prompt-Injection Guard)
+    // -------------------------------------------------------------------------
+
+    function setAgentEncryptedCap(
+        address agent,
+        externalEuint64 encMaxQuotePerBatch,
+        externalEuint64 encMaxBasePerBatch,
+        uint64 expiresAt,
         bytes calldata inputProof
-    ) external onlyLpTreasury nonReentrant returns (euint64 sent) {
-        if (activePendingBatches != 0) revert PendingBatchesExist();
-        Batch storage curB = _batches[currentBatchId];
-        if (curB.state == BatchState.Open && curB.orderCount > 0) revert BatchHasActiveOrders();
+    ) external nonReentrant {
+        if (agent == address(0)) revert ZeroAddress();
+        if (expiresAt <= block.timestamp) revert InvalidDuration();
+        euint64 maxQ = FHE.fromExternal(encMaxQuotePerBatch, inputProof);
+        euint64 maxB = FHE.fromExternal(encMaxBasePerBatch, inputProof);
+        _agentCaps[msg.sender][agent] = AgentCap({
+            maxQuotePerBatch: maxQ,
+            maxBasePerBatch: maxB,
+            expiresAt: expiresAt,
+            active: true
+        });
+        FHE.allowThis(maxQ);
+        FHE.allowThis(maxB);
+        FHE.allow(maxQ, msg.sender);
+        FHE.allow(maxB, msg.sender);
+        emit AgentCapConfigured(msg.sender, agent, expiresAt, true);
+    }
 
-        euint64 req = FHE.fromExternal(encAmount, inputProof);
-        euint64 toSend = FHE.select(FHE.le(req, _lpInventoryBase), req, FHE.asEuint64(0));
-
-        _lpInventoryBase = FHE.sub(_lpInventoryBase, toSend);
-        FHE.allowThis(_lpInventoryBase);
-        FHE.allow(_lpInventoryBase, lpTreasury);
-
-        FHE.allowTransient(toSend, address(cBase));
-        sent = cBase.confidentialTransfer(msg.sender, toSend);
-        emit LpLiquidityRemoved(msg.sender, false, sent);
+    function revokeAgentCap(address agent) external {
+        _agentCaps[msg.sender][agent].active = false;
+        emit AgentCapConfigured(msg.sender, agent, 0, false);
     }
 
     // -------------------------------------------------------------------------
     // 3. Shift-Left O(K) Blind Limit Order Submission (5-Tick Demand/Supply Curve)
     // -------------------------------------------------------------------------
 
-    /**
-     * @notice Submits a blind limit order into the current open batch.
-     *         All 3 parameters remain encrypted on-chain:
-     *           - `encIsBuy`: true = Buy cBase with cQuote, false = Sell cBase for cQuote
-     *           - `encBaseAmount`: base amount (6 decimals), quantized branchlessly to `BASE_LOT = 4_000`
-     *           - `encLimitPrice`: max Buy price / min Sell price (6 decimals)
-     *         Shift-left: Evaluates limit eligibility across all K=5 ticks `[p_0..p_4]` here so
-     *         batch settlement runs in O(5) constant HCU regardless of batch size.
-     */
     function submitBlindOrder(
         externalEbool encIsBuy,
         externalEuint64 encBaseAmount,
         externalEuint64 encLimitPrice,
         bytes calldata inputProof
     ) external nonReentrant returns (uint256 batchId, uint256 orderIndex) {
+        return _submitBlindOrder(msg.sender, encIsBuy, encBaseAmount, encLimitPrice, inputProof);
+    }
+
+    /**
+     * @notice v5.0 Delegated AI-Agent Blind Order Execution:
+     *         Allows an authorized AI agent to trade on behalf of `treasury` inside the 5-tick
+     *         call-auction dark pool while homomorphically enforcing the treasury's encrypted
+     *         per-batch quote/base spend caps (prompt-injected over-cap orders silently clamp to 0!).
+     */
+    function submitBlindOrderFor(
+        address treasury,
+        externalEbool encIsBuy,
+        externalEuint64 encBaseAmount,
+        externalEuint64 encLimitPrice,
+        bytes calldata inputProof
+    ) external nonReentrant returns (uint256 batchId, uint256 orderIndex) {
+        if (treasury != msg.sender) {
+            AgentCap storage cap = _agentCaps[treasury][msg.sender];
+            if (!cap.active || block.timestamp > cap.expiresAt) revert UnauthorizedAgent();
+        }
+        return _submitBlindOrder(treasury, encIsBuy, encBaseAmount, encLimitPrice, inputProof);
+    }
+
+    function _submitBlindOrder(
+        address account,
+        externalEbool encIsBuy,
+        externalEuint64 encBaseAmount,
+        externalEuint64 encLimitPrice,
+        bytes calldata inputProof
+    ) internal returns (uint256 batchId, uint256 orderIndex) {
         batchId = currentBatchId;
         Batch storage b = _batches[batchId];
         if (b.state != BatchState.Open || block.timestamp > b.closesAt) revert BatchNotOpen();
         if (b.orderCount >= MAX_ORDERS_PER_BATCH) revert BatchFull();
-        if (traderOrdersInBatch[batchId][msg.sender] >= MAX_ORDERS_PER_TRADER_PER_BATCH) {
+        if (traderOrdersInBatch[batchId][account] >= MAX_ORDERS_PER_TRADER_PER_BATCH) {
             revert TraderBatchLimitExceeded();
         }
-        if (traderOrdersInBatch[batchId][msg.sender] == 0) {
+        if (traderOrdersInBatch[batchId][account] == 0) {
             b.uniqueTraderCount += 1;
         }
-        traderOrdersInBatch[batchId][msg.sender] += 1;
+        traderOrdersInBatch[batchId][account] += 1;
 
         ebool isBuy = FHE.fromExternal(encIsBuy, inputProof);
         euint64 rawBase = FHE.fromExternal(encBaseAmount, inputProof);
         euint64 limitPrice = FHE.fromExternal(encLimitPrice, inputProof);
 
-        // Quantize to Z-exact BASE_LOT = 4_000 (0.004 cWBNB) & enforce overflow-proof [1, MAX_ORDER_LOTS]
         euint64 rawLots = FHE.div(rawBase, BASE_LOT);
         ebool lotsOk = FHE.and(FHE.gt(rawLots, 0), FHE.le(rawLots, MAX_ORDER_LOTS));
         euint64 safeLots = FHE.select(lotsOk, rawLots, FHE.asEuint64(0));
         euint64 effBase = FHE.mul(safeLots, BASE_LOT);
 
-        // Find highest eligible tick dollar price for buyer lock & check eligibility at >= 1 tick
         ebool[NUM_TICKS] memory tickElig;
         euint64 maxBuyerTickDollars = FHE.asEuint64(0);
         ebool anyTickElig = FHE.asEbool(false);
@@ -432,38 +450,36 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
             ebool eligK = FHE.select(isBuy, FHE.ge(limitPrice, tickPrice), FHE.le(limitPrice, tickPrice));
             tickElig[k] = eligK;
             anyTickElig = FHE.or(anyTickElig, eligK);
-            // For buyers, monotonically track highest eligible tick dollar price (locks ONLY what buyer is willing to pay!)
             maxBuyerTickDollars = FHE.select(eligK, FHE.asEuint64(b.tickDollars[k]), maxBuyerTickDollars);
         }
 
-        // Exact Z-linear buyer collateral lock at highest eligible tick (0 division, overflow-proof!)
-        // quoteAtCap = safeLots * BASE_LOT * maxBuyerTickDollars
-        // feeAtCap   = safeLots * 4 * maxBuyerTickDollars * (feeBps / 10)
-        // totalLock  = safeLots * maxBuyerTickDollars * (4_000 + 4 * feeStep)
         uint64 buyerLockCoeff = BASE_LOT + 4 * (b.feeBpsSnapshot / FEE_BPS_STEP);
         euint64 buyerLockQuote = FHE.mul(FHE.mul(safeLots, maxBuyerTickDollars), buyerLockCoeff);
 
-        euint64 curQuote = _orZero(_vaultQuote[msg.sender]);
-        euint64 curBase = _orZero(_vaultBase[msg.sender]);
+        euint64 curQuote = _orZero(_vaultQuote[account]);
+        euint64 curBase = _orZero(_vaultBase[account]);
         ebool balOk = FHE.select(isBuy, FHE.ge(curQuote, buyerLockQuote), FHE.ge(curBase, effBase));
         ebool canFill = FHE.and(FHE.and(lotsOk, anyTickElig), balOk);
+
+        // Homomorphic AI-Agent per-batch encrypted spend-cap enforcement (0 revert-oracle leak!)
+        if (account != msg.sender) {
+            canFill = _applyAgentCap(batchId, account, isBuy, buyerLockQuote, effBase, canFill);
+        }
 
         euint64 zero = FHE.asEuint64(0);
         euint64 finalLots = FHE.select(canFill, safeLots, zero);
         euint64 finalBase = FHE.select(canFill, effBase, zero);
         euint64 finalBuyerLock = FHE.select(FHE.and(canFill, isBuy), buyerLockQuote, zero);
 
-        // Lock collateral from trader's shielded internal vault (ZERO direction leak!)
         euint64 nextQuote = FHE.sub(curQuote, finalBuyerLock);
         euint64 nextBase = FHE.sub(curBase, FHE.select(isBuy, zero, finalBase));
-        _vaultQuote[msg.sender] = nextQuote;
-        _vaultBase[msg.sender] = nextBase;
+        _vaultQuote[account] = nextQuote;
+        _vaultBase[account] = nextBase;
         FHE.allowThis(nextQuote);
         FHE.allowThis(nextBase);
-        FHE.allow(nextQuote, msg.sender);
-        FHE.allow(nextBase, msg.sender);
+        FHE.allow(nextQuote, account);
+        FHE.allow(nextBase, account);
 
-        // Shift-left O(K) per-tick encrypted demand & supply accumulation (euint32 -> 4x lower HCU!)
         euint32 finalLots32 = FHE.asEuint32(finalLots);
         euint32 zero32 = FHE.asEuint32(0);
         for (uint8 k = 0; k < NUM_TICKS; k++) {
@@ -479,7 +495,7 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         b.orderCount += 1;
 
         EncryptedOrder storage ord = _orders[batchId][orderIndex];
-        ord.trader = msg.sender;
+        ord.trader = account;
         ord.isBuy = isBuy;
         ord.lotCount = finalLots;
         ord.limitPrice = limitPrice;
@@ -489,12 +505,12 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         FHE.allowThis(finalLots);
         FHE.allowThis(limitPrice);
         FHE.allowThis(finalBuyerLock);
-        FHE.allow(isBuy, msg.sender);
-        FHE.allow(finalLots, msg.sender);
-        FHE.allow(limitPrice, msg.sender);
-        FHE.allow(finalBuyerLock, msg.sender);
+        FHE.allow(isBuy, account);
+        FHE.allow(finalLots, account);
+        FHE.allow(limitPrice, account);
+        FHE.allow(finalBuyerLock, account);
 
-        emit BlindOrderSubmitted(batchId, orderIndex, msg.sender);
+        emit BlindOrderSubmitted(batchId, orderIndex, account);
     }
 
     // -------------------------------------------------------------------------
@@ -729,7 +745,13 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     // 5. Batch Management, Chainlink Binding & Selective Compliance Disclosure
     // -------------------------------------------------------------------------
 
-    function openNextBatch(uint64 newOraclePrice, uint64 durationSeconds) external onlyOwner returns (uint256) {
+    /**
+     * @notice v5.0 Permissionless Chainlink-Driven Batch Rollover:
+     *         When an on-chain Chainlink `priceFeed` is bound, ANYONE can open the next batch
+     *         (zero owner dependency / 100% censorship-resistant liveness!), deriving the exact
+     *         spot price directly from Chainlink on-chain. When no feed is bound, only owner may set price.
+     */
+    function openNextBatch(uint64 newOraclePrice, uint64 durationSeconds) external returns (uint256) {
         uint64 effectivePrice = newOraclePrice;
         if (address(priceFeed) != address(0)) {
             uint256 feedScaled = _readLiveFeedScaled();
@@ -742,12 +764,15 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
                 }
             }
             effectivePrice = uint64(feedScaled);
+        } else {
+            if (msg.sender != owner()) revert UnauthorizedRollover();
         }
         effectivePrice = _snapOracleToDollarGrid(effectivePrice);
         if (effectivePrice < lpMinOraclePrice || effectivePrice > lpMaxOraclePrice) {
             revert OraclePriceOutOfLpCollar();
         }
         if (durationSeconds == 0 || durationSeconds > MAX_BATCH_DURATION) revert InvalidDuration();
+        if (msg.sender != owner() && durationSeconds < 60) revert InvalidDuration();
         if (activePendingBatches != 0) revert PendingBatchesExist();
 
         Batch storage cur = _batches[currentBatchId];
@@ -781,9 +806,7 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     }
 
     function setPriceFeed(address feed, uint64 maxDeviationBps, uint64 maxStaleness) external onlyLpTreasury {
-        if (activePendingBatches != 0) revert PendingBatchesExist();
-        Batch storage curB = _batches[currentBatchId];
-        if (curB.state == BatchState.Open && curB.orderCount > 0) revert BatchHasActiveOrders();
+        _requireIdlePool();
         if (feed != address(0)) {
             if (maxDeviationBps == 0 || maxDeviationBps > 2000 || maxStaleness == 0) revert InvalidPrice();
         }
@@ -794,9 +817,7 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     }
 
     function setLpPriceCollar(uint64 minOraclePrice, uint64 maxOraclePrice) external onlyLpTreasury {
-        if (activePendingBatches != 0) revert PendingBatchesExist();
-        Batch storage curB = _batches[currentBatchId];
-        if (curB.state == BatchState.Open && curB.orderCount > 0) revert BatchHasActiveOrders();
+        _requireIdlePool();
         if (minOraclePrice < 3 * PRICE_SCALE || minOraclePrice > maxOraclePrice) revert InvalidPrice();
         lpMinOraclePrice = minOraclePrice;
         lpMaxOraclePrice = maxOraclePrice;
@@ -1018,24 +1039,57 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         return dollars * PRICE_SCALE;
     }
 
-    function _readLiveFeedScaled() internal view returns (uint256) {
+    function _requireIdlePool() internal view {
+        if (activePendingBatches != 0) revert PendingBatchesExist();
+        Batch storage curB = _batches[currentBatchId];
+        if (curB.state == BatchState.Open && curB.orderCount > 0) revert BatchHasActiveOrders();
+    }
+
+    function _applyAgentCap(
+        uint256 batchId,
+        address account,
+        ebool isBuy,
+        euint64 buyerLockQuote,
+        euint64 effBase,
+        ebool canFill
+    ) internal returns (ebool nextCanFill) {
+        AgentCap storage cap = _agentCaps[account][msg.sender];
+        euint64 spentQ = _orZero(_agentBatchQuoteSpent[batchId][account][msg.sender]);
+        euint64 spentB = _orZero(_agentBatchBaseSpent[batchId][account][msg.sender]);
+        ebool capOk = FHE.select(
+            isBuy,
+            FHE.le(FHE.add(spentQ, buyerLockQuote), cap.maxQuotePerBatch),
+            FHE.le(FHE.add(spentB, effBase), cap.maxBasePerBatch)
+        );
+        nextCanFill = FHE.and(canFill, capOk);
+        euint64 z = FHE.asEuint64(0);
+        euint64 nextSpentQ = FHE.add(spentQ, FHE.select(FHE.and(nextCanFill, isBuy), buyerLockQuote, z));
+        euint64 nextSpentB = FHE.add(spentB, FHE.select(FHE.and(nextCanFill, FHE.not(isBuy)), effBase, z));
+        _agentBatchQuoteSpent[batchId][account][msg.sender] = nextSpentQ;
+        _agentBatchBaseSpent[batchId][account][msg.sender] = nextSpentB;
+        FHE.allowThis(nextSpentQ);
+        FHE.allowThis(nextSpentB);
+    }
+
+    function _tryReadLiveFeedScaled() internal view returns (bool ok, uint256 feedScaled) {
         (, int256 answer, , uint256 updatedAt, ) = priceFeed.latestRoundData();
         if (answer <= 0 || updatedAt == 0 || block.timestamp > updatedAt + priceFeedMaxStaleness) {
-            revert StalePriceFeed();
+            return (false, 0);
         }
         uint8 dec = priceFeed.decimals();
-        return dec >= 6 ? uint256(answer) / (10 ** (dec - 6)) : uint256(answer) * (10 ** (6 - dec));
+        feedScaled = dec >= 6 ? uint256(answer) / (10 ** (dec - 6)) : uint256(answer) * (10 ** (6 - dec));
+        ok = true;
+    }
+
+    function _readLiveFeedScaled() internal view returns (uint256) {
+        (bool ok, uint256 feedScaled) = _tryReadLiveFeedScaled();
+        if (!ok) revert StalePriceFeed();
+        return feedScaled;
     }
 
     function _isFeedDeviatedOrStale(uint64 batchOraclePrice) internal view returns (bool) {
-        (, int256 answer, , uint256 updatedAt, ) = priceFeed.latestRoundData();
-        if (answer <= 0 || updatedAt == 0 || block.timestamp > updatedAt + priceFeedMaxStaleness) {
-            return true;
-        }
-        uint8 dec = priceFeed.decimals();
-        uint256 feedScaled = dec >= 6
-            ? uint256(answer) / (10 ** (dec - 6))
-            : uint256(answer) * (10 ** (6 - dec));
+        (bool ok, uint256 feedScaled) = _tryReadLiveFeedScaled();
+        if (!ok) return true;
         uint256 minAllowed = (feedScaled * (BPS_DENOMINATOR - priceFeedMaxDeviationBps)) / BPS_DENOMINATOR;
         uint256 maxAllowed = (feedScaled * (BPS_DENOMINATOR + priceFeedMaxDeviationBps)) / BPS_DENOMINATOR;
         return uint256(batchOraclePrice) < minAllowed || uint256(batchOraclePrice) > maxAllowed;
