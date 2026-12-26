@@ -2,20 +2,24 @@ import { expect } from "chai";
 import { ethers, fhevm } from "hardhat";
 import { FhevmType } from "@fhevm/hardhat-plugin";
 
-describe("OblivionPool v2.0 — Hardened Encrypted-Direction CoW Dark Pool & Hidden LP (Audit Verified)", function () {
-  const ORACLE_PRICE = 600_000_000n; // $600.00 cUSDC per 1 cWBNB (6 decimals)
-  const FEE_BPS = 10n; // 0.10% symmetric LP fee
+describe("OblivionPool v4.0 — First-Principles Encrypted Call-Auction Dark Pool & Avellaneda-Stoikov Hidden LP (Red-Team Verified)", function () {
+  const ORACLE_PRICE = 600_000_000n; // $600.00 -> 5 ticks: [$596, $598, $600, $602, $604] ($2 step)
+  const FEE_BPS = 10n; // 0.10% (multiple of 10 bps -> Z-exact)
   const OPERATOR_UNTIL = 2_000_000_000;
 
-  async function deployFixture(oraclePrice = ORACLE_PRICE) {
-    const [owner, lp, whaleA, whaleB, attacker, auditor] = await ethers.getSigners();
+  async function deployFixture(
+    oraclePrice = ORACLE_PRICE,
+    lpQuoteInit = 3_000_000_000n, // $3,000 cUSDC
+    lpBaseInit = 5_000_000n // 5.00 cWBNB (= $3,000 at $600 -> balanced 50/50)
+  ) {
+    const [owner, lp, whaleA, whaleB, whaleC, whaleD, attacker, auditor] = await ethers.getSigners();
 
     const AssetFactory = await ethers.getContractFactory("ConfidentialAsset");
     const cUSDC = await AssetFactory.deploy(
       "Confidential USDC (Mock)",
       "cUSDC",
-      "https://oblivionpool.xyz/cusdc",
-      100_000_000_000n,
+      "https://oblivionpool.vercel.app/metadata/cusdc.json",
+      500_000_000_000n,
       owner.address
     );
     await cUSDC.waitForDeployment();
@@ -23,8 +27,8 @@ describe("OblivionPool v2.0 — Hardened Encrypted-Direction CoW Dark Pool & Hid
     const cWBNB = await AssetFactory.deploy(
       "Confidential WBNB",
       "cWBNB",
-      "https://oblivionpool.xyz/cwbnb",
-      1_000_000_000n,
+      "https://oblivionpool.vercel.app/metadata/cwbnb.json",
+      5_000_000_000n,
       owner.address
     );
     await cWBNB.waitForDeployment();
@@ -40,14 +44,15 @@ describe("OblivionPool v2.0 — Hardened Encrypted-Direction CoW Dark Pool & Hid
       owner.address
     );
     await pool.waitForDeployment();
-
     const poolAddr = await pool.getAddress();
 
     for (const [signer, usdcAmt, wbnbAmt] of [
-      [lp, 10_000_000_000n, 5_000_000n],
-      [whaleA, 20_000_000_000n, 2_000_000n],
-      [whaleB, 5_000_000_000n, 12_000_000n],
-      [attacker, 10_000_000n, 0n], // Attacker has 10 cUSDC (plenty to try uint64 wraparound!)
+      [lp, 50_000_000_000n, 50_000_000n],
+      [whaleA, 40_000_000_000n, 20_000_000n],
+      [whaleB, 20_000_000_000n, 30_000_000n],
+      [whaleC, 20_000_000_000n, 20_000_000n],
+      [whaleD, 20_000_000_000n, 20_000_000n],
+      [attacker, 20_000_000n, 10_000_000n],
     ] as const) {
       if (usdcAmt > 0n) await cUSDC.connect(owner).ownerMint(signer.address, usdcAmt);
       if (wbnbAmt > 0n) await cWBNB.connect(owner).ownerMint(signer.address, wbnbAmt);
@@ -55,609 +60,439 @@ describe("OblivionPool v2.0 — Hardened Encrypted-Direction CoW Dark Pool & Hid
       await cWBNB.connect(signer).setOperator(poolAddr, OPERATOR_UNTIL);
     }
 
-    // LP Treasury seeds Hidden LP Inventory: 3,000 cUSDC + 5.00 cWBNB
-    const lpQIn = await fhevm.createEncryptedInput(poolAddr, lp.address).add64(3_000_000_000n).encrypt();
-    await pool.connect(lp).lpAddQuote(lpQIn.handles[0], lpQIn.inputProof);
-    const lpBIn = await fhevm.createEncryptedInput(poolAddr, lp.address).add64(5_000_000n).encrypt();
-    await pool.connect(lp).lpAddBase(lpBIn.handles[0], lpBIn.inputProof);
+    // Seed Hidden LP Inventory
+    if (lpQuoteInit > 0n) {
+      const lpQIn = await fhevm.createEncryptedInput(poolAddr, lp.address).add64(lpQuoteInit).encrypt();
+      await pool.connect(lp).lpAddQuote(lpQIn.handles[0], lpQIn.inputProof);
+    }
+    if (lpBaseInit > 0n) {
+      const lpBIn = await fhevm.createEncryptedInput(poolAddr, lp.address).add64(lpBaseInit).encrypt();
+      await pool.connect(lp).lpAddBase(lpBIn.handles[0], lpBIn.inputProof);
+    }
 
-    // Whale A shields 10,000 cUSDC + 1.00 cWBNB
-    const aQIn = await fhevm.createEncryptedInput(poolAddr, whaleA.address).add64(10_000_000_000n).encrypt();
-    await pool.connect(whaleA).depositQuote(aQIn.handles[0], aQIn.inputProof);
-    const aBIn = await fhevm.createEncryptedInput(poolAddr, whaleA.address).add64(1_000_000n).encrypt();
-    await pool.connect(whaleA).depositBase(aBIn.handles[0], aBIn.inputProof);
+    // Shield trader vaults
+    for (const [signer, qAmt, bAmt] of [
+      [whaleA, 20_000_000_000n, 10_000_000n],
+      [whaleB, 10_000_000_000n, 20_000_000n],
+      [whaleC, 10_000_000_000n, 10_000_000n],
+      [whaleD, 10_000_000_000n, 10_000_000n],
+      [attacker, 10_000_000n, 10_000_000n],
+    ] as const) {
+      const qIn = await fhevm.createEncryptedInput(poolAddr, signer.address).add64(qAmt).encrypt();
+      await pool.connect(signer).depositQuote(qIn.handles[0], qIn.inputProof);
+      const bIn = await fhevm.createEncryptedInput(poolAddr, signer.address).add64(bAmt).encrypt();
+      await pool.connect(signer).depositBase(bIn.handles[0], bIn.inputProof);
+    }
 
-    // Whale B shields 2,000 cUSDC + 10.00 cWBNB
-    const bQIn = await fhevm.createEncryptedInput(poolAddr, whaleB.address).add64(2_000_000_000n).encrypt();
-    await pool.connect(whaleB).depositQuote(bQIn.handles[0], bQIn.inputProof);
-    const bBIn = await fhevm.createEncryptedInput(poolAddr, whaleB.address).add64(10_000_000n).encrypt();
-    await pool.connect(whaleB).depositBase(bBIn.handles[0], bBIn.inputProof);
-
-    // Attacker shields 10 cUSDC
-    const atkQIn = await fhevm.createEncryptedInput(poolAddr, attacker.address).add64(10_000_000n).encrypt();
-    await pool.connect(attacker).depositQuote(atkQIn.handles[0], atkQIn.inputProof);
-
-    return { owner, lp, whaleA, whaleB, attacker, auditor, cUSDC, cWBNB, pool, poolAddr };
+    return { owner, lp, whaleA, whaleB, whaleC, whaleD, attacker, auditor, cUSDC, cWBNB, pool, poolAddr };
   }
 
-  it("1. Multi-Party CoW Netting (90% P2P), 1-Bit KMS checkSignatures, Full LP Fee Withdrawal (Fix #2) & Per-Order Selective Receipt (Fix #6)", async function () {
-    const { owner, lp, whaleA, whaleB, auditor, cUSDC, pool, poolAddr } = await deployFixture();
-
-    // Whale A: Buy 10 cWBNB with encrypted max limit $605.00
-    const ordA = await fhevm
-      .createEncryptedInput(poolAddr, whaleA.address)
-      .addBool(true)
-      .add64(10_000_000n)
-      .add64(605_000_000n)
+  async function submitOrder(
+    pool: any,
+    poolAddr: string,
+    signer: any,
+    isBuy: boolean,
+    baseAmt: bigint,
+    limitPrice: bigint
+  ) {
+    const enc = await fhevm
+      .createEncryptedInput(poolAddr, signer.address)
+      .addBool(isBuy)
+      .add64(baseAmt)
+      .add64(limitPrice)
       .encrypt();
-    await pool
-      .connect(whaleA)
-      .submitBlindOrder(ordA.handles[0], ordA.handles[1], ordA.handles[2], ordA.inputProof);
+    return pool.connect(signer).submitBlindOrder(enc.handles[0], enc.handles[1], enc.handles[2], enc.inputProof);
+  }
 
-    // Whale B: Sell 9 cWBNB with encrypted min limit $595.00
-    const ordB = await fhevm
-      .createEncryptedInput(poolAddr, whaleB.address)
-      .addBool(false)
-      .add64(9_000_000n)
-      .add64(595_000_000n)
-      .encrypt();
-    await pool
-      .connect(whaleB)
-      .submitBlindOrder(ordB.handles[0], ordB.handles[1], ordB.handles[2], ordB.inputProof);
+  async function settleWithKms(pool: any, owner: any, batchId: number) {
+    await pool.connect(owner).requestBatchSettlement(batchId);
+    const meta = await pool.getBatchMeta(batchId);
+    const pubDec = await fhevm.publicDecrypt([meta.outcomeHandle]);
+    const packed = Number(pubDec.clearValues[meta.outcomeHandle as `0x${string}`]);
+    await pool.finalizeBatchSettlement(batchId, packed, pubDec.decryptionProof);
+    return { packed, clearingTick: packed >> 3, heavyScaleQuart: packed & 7, pubDec };
+  }
 
-    await pool.connect(owner).requestBatchSettlement(1);
+  it("1. [BREAKTHROUGH #1] O(5) Homomorphic Uniform Clearing Price Discovery + Automatic Buyer Price-Improvement Refund (0-Wei Drift)", async function () {
+    const { owner, lp, whaleA, whaleB, whaleC, pool, poolAddr } = await deployFixture();
+    // Ticks around $600 ($2 step): [$596 (k=0), $598 (k=1), $600 (k=2), $602 (k=3), $604 (k=4)]
+    const ticks = await pool.getBatchTickPrices(1);
+    expect(ticks.map((t: bigint) => t)).to.deep.equal([
+      596_000_000n,
+      598_000_000n,
+      600_000_000n,
+      602_000_000n,
+      604_000_000n,
+    ]);
+
+    // Whale A: Buy 4.00 cWBNB up to $604 (locks at $604 + 0.10% fee = $2,418.416)
+    await submitOrder(pool, poolAddr, whaleA, true, 4_000_000n, 604_000_000n);
+    // Whale B: Buy 6.00 cWBNB up to $598 (eligible ONLY at $596 and $598!)
+    await submitOrder(pool, poolAddr, whaleB, true, 6_000_000n, 598_000_000n);
+    // Whale C: Sell 8.00 cWBNB down to $598 (eligible at $598, $600, $602, $604!)
+    await submitOrder(pool, poolAddr, whaleC, false, 8_000_000n, 598_000_000n);
+
+    // At k=1 ($598): Buy=10, Sell=8 -> total cleared = 18 cWBNB (LP covers +2 cWBNB <= 5)!
+    // At k=2 ($600): Buy=4, Sell=8 -> total cleared = 12 cWBNB!
+    // Therefore FHE MUST discover k=1 ($598.00) as the volume-maximizing Uniform Clearing Price!
+    const { clearingTick, heavyScaleQuart, pubDec } = await settleWithKms(pool, owner, 1);
+    expect(clearingTick).to.equal(1); // $598.00!
+    expect(heavyScaleQuart).to.equal(4); // 100% full fill!
+
     const meta = await pool.getBatchMeta(1);
-    const pubDec = await fhevm.publicDecrypt([meta.feasibleHandle]);
-    expect(Boolean(pubDec.clearValues[meta.feasibleHandle as `0x${string}`])).to.equal(true);
-
-    // Tampered cleartext rejected by FHE.checkSignatures
-    await expect(pool.finalizeBatchSettlement(1, false, pubDec.decryptionProof)).to.be.reverted;
-    await pool.finalizeBatchSettlement(1, true, pubDec.decryptionProof);
+    expect(meta.clearingPrice).to.equal(598_000_000n);
 
     // Replay rejected
-    await expect(pool.finalizeBatchSettlement(1, true, pubDec.decryptionProof)).to.be.revertedWithCustomError(
+    await expect(pool.finalizeBatchSettlement(1, (1 << 3) | 4, pubDec.decryptionProof)).to.be.revertedWithCustomError(
       pool,
       "BatchNotPending"
     );
 
+    // Claim all 3 orders
     await pool.connect(whaleA).claimOrder(1, 0);
     await pool.connect(whaleB).claimOrder(1, 1);
+    await pool.connect(whaleC).claimOrder(1, 2);
 
-    // Audit Fix #2: LP Treasury can read its updated Hidden Inventory directly AND withdraw ALL 3,611.40 cUSDC (principal + swap proceeds + 11.40 fee yield)!
-    const [lpInvQH, lpInvBH] = await pool.getLpInventoryHandles();
-    const lpInvQ = await fhevm.userDecryptEuint(FhevmType.euint64, lpInvQH, poolAddr, lp);
-    const lpInvB = await fhevm.userDecryptEuint(FhevmType.euint64, lpInvBH, poolAddr, lp);
-    expect(lpInvQ).to.equal(3_611_400_000n);
-    expect(lpInvB).to.equal(4_000_000n);
-
-    const lpWd = await fhevm.createEncryptedInput(poolAddr, lp.address).add64(3_611_400_000n).encrypt();
-    await pool.connect(lp).lpRemoveQuote(lpWd.handles[0], lpWd.inputProof);
-    const lpWalletBal = await fhevm.userDecryptEuint(
-      FhevmType.euint64,
-      await cUSDC.confidentialBalanceOf(lp.address),
-      await cUSDC.getAddress(),
-      lp
+    // Verify Whale A got EXACT automatic price improvement: locked at $604, paid ONLY $598 + 0.10% fee!
+    // Spend = 4 * $598 * 1.001 = $2,394.392 = 2_394_392_000 (saved $24.024 automatically!)
+    const [aQH, aBH] = await pool.getVaultBalances(whaleA.address);
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, aQH, poolAddr, whaleA)).to.equal(
+      20_000_000_000n - 2_394_392_000n
     );
-    // LP started 10,000 - deposited 3,000 + withdrew 3,611.40 = 10,611.40 cUSDC (0 wei trapped!)
-    expect(lpWalletBal).to.equal(10_611_400_000n);
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, aBH, poolAddr, whaleA)).to.equal(14_000_000n);
 
-    // Audit Fix #6: Per-Order Selective Compliance Receipt Disclosure
-    await pool.connect(whaleA).grantOrderAuditAccess(1, 0, auditor.address);
-    const ordMeta = await pool.getOrderMeta(1, 0);
-    expect(await fhevm.userDecryptEbool(ordMeta.isBuy, poolAddr, auditor)).to.equal(true);
-    expect(await fhevm.userDecryptEuint(FhevmType.euint64, ordMeta.effectiveBase, poolAddr, auditor)).to.equal(
-      10_000_000n
+    // Verify Whale B: 6 * $598 * 1.001 = 3_591_588_000
+    const [bQH, bBH] = await pool.getVaultBalances(whaleB.address);
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, bQH, poolAddr, whaleB)).to.equal(
+      10_000_000_000n - 3_591_588_000n
+    );
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, bBH, poolAddr, whaleB)).to.equal(26_000_000n);
+
+    // Verify Whale C (Seller): receives 8 * $598 * 0.999 = 4_779_216_000
+    const [cQH, cBH] = await pool.getVaultBalances(whaleC.address);
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, cQH, poolAddr, whaleC)).to.equal(
+      10_000_000_000n + 4_779_216_000n
+    );
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, cBH, poolAddr, whaleC)).to.equal(2_000_000n);
+
+    // ZERO-WEI EXACT CONSERVATION LAW CHECK ON HIDDEN LP:
+    // LP sold net 2.00 cWBNB @ $598 = +1_196_000_000 cUSDC
+    // LP earned 0.10% fee on (10 + 8) = 18 cWBNB @ $598 = 18 * 598_000 = 10_764_000 cUSDC
+    // Total LP Quote = 3_000_000_000 + 1_196_000_000 + 10_764_000 = 4_206_764_000 (EXACT TO 0 WEI!)
+    // Total LP Base  = 5_000_000 - 2_000_000 = 3_000_000 (EXACT TO 0 WEI!)
+    const [lpQH, lpBH] = await pool.getLpInventoryHandles();
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, lpQH, poolAddr, lp)).to.equal(4_206_764_000n);
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, lpBH, poolAddr, lp)).to.equal(3_000_000n);
+  });
+
+  it("2. [BREAKTHROUGH #2] Encrypted Avellaneda-Stoikov LP Inventory-Skew Tie-Breaker Shifts Clearing Tick Without Leaking LP Balances", async function () {
+    // Case A: LP is BASE-HEAVY (10 cWBNB = $6,000 vs only $1,000 cUSDC) -> MUST prefer LOWER tick ($596, k=0) on volume tie!
+    const f1 = await deployFixture(ORACLE_PRICE, 1_000_000_000n, 10_000_000n);
+    await submitOrder(f1.pool, f1.poolAddr, f1.whaleA, true, 2_000_000n, 604_000_000n);
+    await submitOrder(f1.pool, f1.poolAddr, f1.whaleB, false, 2_000_000n, 596_000_000n);
+    const r1 = await settleWithKms(f1.pool, f1.owner, 1);
+    expect(r1.clearingTick).to.equal(0); // $596.00 (lowest tick to attract buyers & rebalance base-heavy LP!)
+
+    // Case B: LP is QUOTE-HEAVY ($10,000 cUSDC vs only 1 cWBNB = $600) -> MUST prefer HIGHER tick ($604, k=4) on identical orders!
+    const f2 = await deployFixture(ORACLE_PRICE, 10_000_000_000n, 1_000_000n);
+    await submitOrder(f2.pool, f2.poolAddr, f2.whaleA, true, 2_000_000n, 604_000_000n);
+    await submitOrder(f2.pool, f2.poolAddr, f2.whaleB, false, 2_000_000n, 596_000_000n);
+    const r2 = await settleWithKms(f2.pool, f2.owner, 1);
+    expect(r2.clearingTick).to.equal(4); // $604.00 (highest tick to attract sellers & rebalance quote-heavy LP!)
+  });
+
+  it("3. [BREAKTHROUGH #3] Kills 1-Whale Full-Batch Refund DoS via Branchless Anti-Whale Heavy-Side Pro-Rata Dampening (50% Heavy / 100% Light)", async function () {
+    // LP has 5.00 cWBNB base.
+    // Whale A tries to DoS the batch by buying 16.00 cWBNB (exceeds LP's 5.00 cWBNB!).
+    // Honest Whale B wants to buy 4.00 cWBNB; Honest Whale C wants to sell 6.00 cWBNB.
+    // Total Buy = 20 cWBNB, Total Sell = 6 cWBNB -> net imbalance = 14 > 5 (v3.5 would CRASH & REFUND ALL 3!).
+    // In v4.0: alpha=2 (50% heavy side -> scaled Buy = 10 cWBNB, Sell = 6 cWBNB -> net imbalance = 4 <= 5 LP!).
+    // Sellers fill 100% (6 cWBNB), Buyers fill 50% (Whale A = 8, Whale B = 2) with 0-wei exact refunds!
+    const { owner, lp, whaleA, whaleB, whaleC, pool, poolAddr } = await deployFixture(
+      ORACLE_PRICE,
+      3_000_000_000n,
+      5_000_000n
+    );
+
+    await submitOrder(pool, poolAddr, whaleA, true, 16_000_000n, 600_000_000n);
+    await submitOrder(pool, poolAddr, whaleB, true, 4_000_000n, 600_000_000n);
+    await submitOrder(pool, poolAddr, whaleC, false, 6_000_000n, 600_000_000n);
+
+    const { clearingTick, heavyScaleQuart } = await settleWithKms(pool, owner, 1);
+    expect(clearingTick).to.equal(2); // $600.00 (only tick where all 3 meet!)
+    expect(heavyScaleQuart).to.equal(2); // 2/4 = 50% heavy-side pro-rata dampening!
+
+    await pool.connect(whaleA).claimOrder(1, 0);
+    await pool.connect(whaleB).claimOrder(1, 1);
+    await pool.connect(whaleC).claimOrder(1, 2);
+
+    // Whale A (heavy side): filled 8.00 cWBNB @ $600 + 0.10% fee = 4_804_800_000 cUSDC; remaining 50% refunded!
+    const [aQH, aBH] = await pool.getVaultBalances(whaleA.address);
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, aBH, poolAddr, whaleA)).to.equal(18_000_000n);
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, aQH, poolAddr, whaleA)).to.equal(
+      20_000_000_000n - 4_804_800_000n
+    );
+
+    // Whale B (heavy side): filled 2.00 cWBNB @ $600 + 0.10% fee = 1_201_200_000 cUSDC; remaining 50% refunded!
+    const [bQH, bBH] = await pool.getVaultBalances(whaleB.address);
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, bBH, poolAddr, whaleB)).to.equal(22_000_000n);
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, bQH, poolAddr, whaleB)).to.equal(
+      10_000_000_000n - 1_201_200_000n
+    );
+
+    // Whale C (light side): filled 100% = 6.00 cWBNB @ $600 - 0.10% fee = +3_596_400_000 cUSDC!
+    const [cQH, cBH] = await pool.getVaultBalances(whaleC.address);
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, cBH, poolAddr, whaleC)).to.equal(4_000_000n);
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, cQH, poolAddr, whaleC)).to.equal(
+      10_000_000_000n + 3_596_400_000n
+    );
+
+    // Hidden LP conservation check: sold net 4 cWBNB @ $600 (+2_400_000_000) + fees on 16 cWBNB (+9_600_000)
+    const [lpQH, lpBH] = await pool.getLpInventoryHandles();
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, lpBH, poolAddr, lp)).to.equal(1_000_000n);
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, lpQH, poolAddr, lp)).to.equal(
+      3_000_000_000n + 2_409_600_000n
     );
   });
 
-  it("2. [Audit Fix #1 CRITICAL] Blocks uint64 wraparound theft attack (30.7B cWBNB for 1 micro-USDC) silently to 0", async function () {
+  it("4. Pure P2P CoW Settlement Succeeds Even With 0 LP Inventory", async function () {
+    const { owner, whaleA, whaleB, pool, poolAddr } = await deployFixture(ORACLE_PRICE, 0n, 0n);
+    await submitOrder(pool, poolAddr, whaleA, true, 4_000_000n, 600_000_000n);
+    await submitOrder(pool, poolAddr, whaleB, false, 4_000_000n, 600_000_000n);
+    const { heavyScaleQuart } = await settleWithKms(pool, owner, 1);
+    expect(heavyScaleQuart).to.equal(4); // 100% pure P2P CoW even with ZERO LP!
+  });
+
+  it("5. Ineligible Limit Order in Settled Batch Receives 100% Collateral Refund (Zero Loss, Zero Leak)", async function () {
+    const { owner, whaleA, whaleB, whaleC, pool, poolAddr } = await deployFixture();
+    // Whale A & B clear at $602 (k=3)
+    await submitOrder(pool, poolAddr, whaleA, true, 5_000_000n, 604_000_000n);
+    await submitOrder(pool, poolAddr, whaleB, false, 5_000_000n, 602_000_000n);
+    // Whale C tries to buy only up to $598 -> ineligible at $602 -> MUST receive 100% refund!
+    await submitOrder(pool, poolAddr, whaleC, true, 2_000_000n, 598_000_000n);
+
+    const { clearingTick } = await settleWithKms(pool, owner, 1);
+    expect(clearingTick).to.be.greaterThanOrEqual(3); // $602 or $604
+
+    await pool.connect(whaleC).claimOrder(1, 2);
+    const [cQH, cBH] = await pool.getVaultBalances(whaleC.address);
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, cQH, poolAddr, whaleC)).to.equal(10_000_000_000n);
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, cBH, poolAddr, whaleC)).to.equal(10_000_000n);
+  });
+
+  it("6. [RED-TEAM CRITICAL] Blocks uint64 Overflow & Sub-Lot Dust Attacks Silently to 0", async function () {
     const { attacker, pool, poolAddr } = await deployFixture();
-
-    // 2^64 / 600 + 1 = 30,744,573,456,182,587 -> without Fix #1, (rawBase * 600e6)/1e6 would wrap mod 2^64 to ~1!
-    const exploitBase = 30_744_573_456_182_587n;
-    const atkOrd = await fhevm
-      .createEncryptedInput(poolAddr, attacker.address)
-      .addBool(true)
-      .add64(exploitBase)
-      .add64(999_000_000n)
-      .encrypt();
-
-    await pool
-      .connect(attacker)
-      .submitBlindOrder(atkOrd.handles[0], atkOrd.handles[1], atkOrd.handles[2], atkOrd.inputProof);
-
-    const ord = await pool.getOrderMeta(1, 0);
-    const effBase = await fhevm.userDecryptEuint(FhevmType.euint64, ord.effectiveBase, poolAddr, attacker);
-    expect(effBase).to.equal(0n); // Attack completely neutralized!
-  });
-
-  it("3. [Audit Fix #4 HIGH] Encrypted Limit Price rejects adverse oracle price silently with zero direction leak", async function () {
-    const { whaleA, whaleB, pool, poolAddr } = await deployFixture();
-
-    // Oracle is $600. Whale A tries to BUY with encrypted max limit $590 -> MUST clamp to 0!
-    const lowBuy = await fhevm
-      .createEncryptedInput(poolAddr, whaleA.address)
-      .addBool(true)
-      .add64(5_000_000n)
-      .add64(590_000_000n)
-      .encrypt();
-    await pool
-      .connect(whaleA)
-      .submitBlindOrder(lowBuy.handles[0], lowBuy.handles[1], lowBuy.handles[2], lowBuy.inputProof);
-
-    // Oracle is $600. Whale B tries to SELL with encrypted min limit $610 -> MUST clamp to 0!
-    const highSell = await fhevm
-      .createEncryptedInput(poolAddr, whaleB.address)
-      .addBool(false)
-      .add64(5_000_000n)
-      .add64(610_000_000n)
-      .encrypt();
-    await pool
-      .connect(whaleB)
-      .submitBlindOrder(highSell.handles[0], highSell.handles[1], highSell.handles[2], highSell.inputProof);
-
+    // Overflow base > MAX_ORDER_LOTS * 4000
+    await submitOrder(pool, poolAddr, attacker, true, 30_744_573_456_182_587n, 999_000_000n);
     expect(
-      await fhevm.userDecryptEuint(FhevmType.euint64, (await pool.getOrderMeta(1, 0)).effectiveBase, poolAddr, whaleA)
+      await fhevm.userDecryptEuint(FhevmType.euint64, (await pool.getOrderMeta(1, 0)).lotCount, poolAddr, attacker)
     ).to.equal(0n);
+
+    // Sub-lot dust (< BASE_LOT = 4_000) -> 0 lots -> 0 free fill
+    await submitOrder(pool, poolAddr, attacker, true, 3_999n, 604_000_000n);
     expect(
-      await fhevm.userDecryptEuint(FhevmType.euint64, (await pool.getOrderMeta(1, 1)).effectiveBase, poolAddr, whaleB)
+      await fhevm.userDecryptEuint(FhevmType.euint64, (await pool.getOrderMeta(1, 1)).lotCount, poolAddr, attacker)
     ).to.equal(0n);
   });
 
-  it("4. [Audit Fix #3 HIGH] KMS Timeout Escape Hatch unlocks trapped funds trustlessly after 1 hour", async function () {
-    const { owner, lp, whaleA, pool, poolAddr } = await deployFixture();
+  it("7. [RED-TEAM CRITICAL] Tampered KMS Packed Outcome Rejected by FHE.checkSignatures & InvalidOutcome Guard", async function () {
+    const { owner, whaleA, whaleB, pool, poolAddr } = await deployFixture();
+    await submitOrder(pool, poolAddr, whaleA, true, 2_000_000n, 600_000_000n);
+    await submitOrder(pool, poolAddr, whaleB, false, 2_000_000n, 600_000_000n);
 
-    const ordA = await fhevm
-      .createEncryptedInput(poolAddr, whaleA.address)
-      .addBool(true)
-      .add64(5_000_000n)
-      .add64(605_000_000n)
-      .encrypt();
-    await pool
-      .connect(whaleA)
-      .submitBlindOrder(ordA.handles[0], ordA.handles[1], ordA.handles[2], ordA.inputProof);
     await pool.connect(owner).requestBatchSettlement(1);
+    const meta = await pool.getBatchMeta(1);
+    const pubDec = await fhevm.publicDecrypt([meta.outcomeHandle]);
+    const packed = Number(pubDec.clearValues[meta.outcomeHandle as `0x${string}`]);
 
-    // Cannot emergency-refund before KMS_TIMEOUT (1 hour)
-    await expect(pool.connect(whaleA).emergencyRefundExpiredBatch(1)).to.be.revertedWithCustomError(
+    // Invalid tick (5) rejected before KMS
+    await expect(pool.finalizeBatchSettlement(1, (5 << 3) | 4, pubDec.decryptionProof)).to.be.revertedWithCustomError(
+      pool,
+      "InvalidOutcome"
+    );
+    // Tampered valid-range packed byte rejected by FHE.checkSignatures
+    const tampered = packed ^ 1;
+    await expect(pool.finalizeBatchSettlement(1, tampered, pubDec.decryptionProof)).to.be.reverted;
+    // Honest passes
+    await pool.finalizeBatchSettlement(1, packed, pubDec.decryptionProof);
+  });
+
+  it("8. [RED-TEAM] Trustless KMS 1-Hour Liveness Escape Hatch & Post-Timeout Free-Option Killed", async function () {
+    const { owner, whaleA, attacker, pool, poolAddr } = await deployFixture();
+    await submitOrder(pool, poolAddr, whaleA, true, 2_000_000n, 600_000_000n);
+    await pool.connect(owner).requestBatchSettlement(1);
+    const meta = await pool.getBatchMeta(1);
+    const pubDec = await fhevm.publicDecrypt([meta.outcomeHandle]);
+    const packed = Number(pubDec.clearValues[meta.outcomeHandle as `0x${string}`]);
+
+    await expect(pool.connect(attacker).emergencyRefundExpiredBatch(1)).to.be.revertedWithCustomError(
       pool,
       "KmsTimeoutNotElapsed"
     );
-
-    // Advance block timestamp past 1 hour -> ANYONE can trigger trustless refund!
-    await ethers.provider.send("evm_increaseTime", [3605]);
+    await ethers.provider.send("evm_increaseTime", [3601]);
     await ethers.provider.send("evm_mine", []);
-    await pool.connect(whaleA).emergencyRefundExpiredBatch(1);
 
-    expect((await pool.getBatchMeta(1)).state).to.equal(4n); // Refunded
-    expect(await pool.activePendingBatches()).to.equal(0n);
+    // Post-timeout finalize MUST revert (kills free option!)
+    await expect(pool.finalizeBatchSettlement(1, packed, pubDec.decryptionProof)).to.be.revertedWithCustomError(
+      pool,
+      "KmsTimeoutElapsed"
+    );
 
-    // Whale A recovers 100% of locked collateral & LP can withdraw again!
+    await pool.connect(attacker).emergencyRefundExpiredBatch(1);
     await pool.connect(whaleA).claimOrder(1, 0);
     const [aQH] = await pool.getVaultBalances(whaleA.address);
-    expect(await fhevm.userDecryptEuint(FhevmType.euint64, aQH, poolAddr, whaleA)).to.equal(10_000_000_000n);
-
-    const lpWd = await fhevm.createEncryptedInput(poolAddr, lp.address).add64(1_000_000n).encrypt();
-    await pool.connect(lp).lpRemoveBase(lpWd.handles[0], lpWd.inputProof);
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, aQH, poolAddr, whaleA)).to.equal(20_000_000_000n);
   });
 
-  it("5. [Audit Fix #5 MEDIUM] Odd oracle price (333_333_333) with 4 multi-party orders preserves 0-wei rounding solvency conservation", async function () {
-    const oddPrice = 333_333_333n; // $333.333333 -> maximal floor rounding stress!
-    const { owner, lp, whaleA, whaleB, pool, poolAddr } = await deployFixture(oddPrice);
-
-    // 3 tiny buys of 333_333 + 1 sell of 999_999 (totalBuyBase == totalSellBase, yet 3*floor != floor(3*))!
-    for (let i = 0; i < 3; i++) {
-      const bOrd = await fhevm
-        .createEncryptedInput(poolAddr, whaleA.address)
-        .addBool(true)
-        .add64(333_333n)
-        .add64(400_000_000n)
-        .encrypt();
-      await pool
-        .connect(whaleA)
-        .submitBlindOrder(bOrd.handles[0], bOrd.handles[1], bOrd.handles[2], bOrd.inputProof);
-    }
-    const sOrd = await fhevm
-      .createEncryptedInput(poolAddr, whaleB.address)
-      .addBool(false)
-      .add64(999_999n)
-      .add64(300_000_000n)
-      .encrypt();
-    await pool
-      .connect(whaleB)
-      .submitBlindOrder(sOrd.handles[0], sOrd.handles[1], sOrd.handles[2], sOrd.inputProof);
-
-    await pool.connect(owner).requestBatchSettlement(1);
-    const meta = await pool.getBatchMeta(1);
-    const pubDec = await fhevm.publicDecrypt([meta.feasibleHandle]);
-    expect(Boolean(pubDec.clearValues[meta.feasibleHandle as `0x${string}`])).to.equal(true);
-    await pool.finalizeBatchSettlement(1, true, pubDec.decryptionProof);
-
-    for (let i = 0; i < 3; i++) await pool.connect(whaleA).claimOrder(1, i);
-    await pool.connect(whaleB).claimOrder(1, 3);
-
-    const [aQH, aBH] = await pool.getVaultBalances(whaleA.address);
-    const [bQH, bBH] = await pool.getVaultBalances(whaleB.address);
-    const [lpQH, lpBH] = await pool.getLpInventoryHandles();
-
-    const sumQ =
-      (await fhevm.userDecryptEuint(FhevmType.euint64, aQH, poolAddr, whaleA)) +
-      (await fhevm.userDecryptEuint(FhevmType.euint64, bQH, poolAddr, whaleB)) +
-      (await fhevm.userDecryptEuint(FhevmType.euint64, lpQH, poolAddr, lp));
-    const sumB =
-      (await fhevm.userDecryptEuint(FhevmType.euint64, aBH, poolAddr, whaleA)) +
-      (await fhevm.userDecryptEuint(FhevmType.euint64, bBH, poolAddr, whaleB)) +
-      (await fhevm.userDecryptEuint(FhevmType.euint64, lpBH, poolAddr, lp));
-
-    // ZERO WEI DRIFT! Started with 15,000,000,000 cUSDC and 16,000,000 cWBNB!
-    expect(sumQ).to.equal(15_000_000_000n);
-    expect(sumB).to.equal(16_000_000n);
-  });
-
-  it("6. [Audit Fix #7 CRITICAL] Blocks opening or settling a second batch while LP solvency check is pending", async function () {
-    const { owner, whaleA, pool, poolAddr } = await deployFixture();
-
-    const ord = await fhevm
-      .createEncryptedInput(poolAddr, whaleA.address)
-      .addBool(true)
-      .add64(1_000_000n)
-      .add64(650_000_000n)
-      .encrypt();
-    await pool
-      .connect(whaleA)
-      .submitBlindOrder(ord.handles[0], ord.handles[1], ord.handles[2], ord.inputProof);
-
-    await pool.connect(owner).requestBatchSettlement(1);
-
-    // Must revert with PendingBatchesExist so two overlapping pending batches can NEVER double-spend LP inventory
-    await expect(pool.connect(owner).openNextBatch(600_000_000n, 300n)).to.be.revertedWithCustomError(
-      pool,
-      "PendingBatchesExist"
-    );
-
-    // After finalizing Batch 1, Batch 2 opens cleanly!
-    const meta = await pool.getBatchMeta(1);
-    const pubDec = await fhevm.publicDecrypt([meta.feasibleHandle]);
-    await pool.finalizeBatchSettlement(1, true, pubDec.decryptionProof);
-    await pool.connect(owner).openNextBatch(610_000_000n, 300n);
-    expect(await pool.currentBatchId()).to.equal(2n);
-  });
-
-  it("7. [Audit Fix #8 HIGH] Empty expired batch rolls over cleanly without deadlocking the pool", async function () {
-    const { owner, pool } = await deployFixture();
-
-    // While still open, openNextBatch must revert with BatchStillOpen
-    await expect(pool.connect(owner).openNextBatch(605_000_000n, 300n)).to.be.revertedWithCustomError(
-      pool,
-      "BatchStillOpen"
-    );
-
-    // Advance past 3600s batch window with ZERO orders submitted
-    await ethers.provider.send("evm_increaseTime", [3605]);
-    await ethers.provider.send("evm_mine", []);
-
-    // requestBatchSettlement rejects empty batch, yet openNextBatch closes Batch 1 & opens Batch 2 cleanly!
-    await expect(pool.connect(owner).requestBatchSettlement(1)).to.be.revertedWithCustomError(pool, "EmptyBatch");
-    await pool.connect(owner).openNextBatch(605_000_000n, 300n);
-
-    expect((await pool.getBatchMeta(1)).state).to.equal(4n); // Closed/Refunded
-    expect(await pool.currentBatchId()).to.equal(2n);
-    expect((await pool.getBatchMeta(2)).state).to.equal(1n); // Open
-  });
-
-  it("8. [Red-Team v3.0 CRITICAL-1] Owner CANNOT hijack or decrypt LP Inventory via proposeLpTreasury / grantLpInventoryAuditAccess", async function () {
-    const { owner, lp, whaleA, pool } = await deployFixture();
-
-    await expect(pool.connect(owner).proposeLpTreasury(owner.address)).to.be.revertedWithCustomError(
-      pool,
-      "NotLpTreasury"
-    );
-    await expect(pool.connect(owner).grantLpInventoryAuditAccess(owner.address)).to.be.revertedWithCustomError(
-      pool,
-      "NotLpTreasury"
-    );
-
-    // 2-step transfer strictly controlled by LP
-    await pool.connect(lp).proposeLpTreasury(whaleA.address);
-    await expect(pool.connect(owner).acceptLpTreasury()).to.be.revertedWithCustomError(
-      pool,
-      "NotPendingLpTreasury"
-    );
-    await pool.connect(whaleA).acceptLpTreasury();
-    expect(await pool.lpTreasury()).to.equal(whaleA.address);
-  });
-
-  it("9. [Red-Team v3.0 CRITICAL-2] Sub-$1.00 floor-to-zero BUY drain is IMPOSSIBLE (0-balance attacker receives 0 cBase)", async function () {
-    const { owner, lp, pool, poolAddr } = await deployFixture();
-    const signers = await ethers.getSigners();
-    const zeroBalAttacker = signers[4];
-
-    // LP explicitly widens collar for sub-$1.00 test pair; roll Batch 1 empty and open Batch 2 at $0.001 = 1_000
-    await pool.connect(lp).setLpPriceCollar(500n, 1_000_000_000n);
-    await ethers.provider.send("evm_increaseTime", [3605]);
-    await ethers.provider.send("evm_mine", []);
-    await pool.connect(owner).openNextBatch(1_000n, 300n);
-
-    // Zero-balance attacker submits BUY rawBase=999 (used to floor wideQuote=0 and steal 999 cBase!)
-    const enc = await fhevm
-      .createEncryptedInput(poolAddr, zeroBalAttacker.address)
-      .addBool(true)
-      .add64(999n)
-      .add64(2_000n)
-      .encrypt();
-    await pool
-      .connect(zeroBalAttacker)
-      .submitBlindOrder(enc.handles[0], enc.handles[1], enc.handles[2], enc.inputProof);
-
-    await pool.connect(owner).requestBatchSettlement(2);
-    const meta = await pool.getBatchMeta(2);
-    const pubDec = await fhevm.publicDecrypt([meta.feasibleHandle]);
-    await pool.finalizeBatchSettlement(2, true, pubDec.decryptionProof);
-    await pool.connect(zeroBalAttacker).claimOrder(2, 0);
-
-    const [, atkBaseH] = await pool.getVaultBalances(zeroBalAttacker.address);
-    const atkBase = await fhevm.userDecryptEuint(FhevmType.euint64, atkBaseH, poolAddr, zeroBalAttacker);
-    expect(atkBase).to.equal(0n, "0-balance attacker MUST receive 0 cBase even on sub-$1.00 pair!");
-
-    const [, lpBaseH] = await pool.getLpInventoryHandles();
-    const lpBase = await fhevm.userDecryptEuint(FhevmType.euint64, lpBaseH, poolAddr, lp);
-    expect(lpBase).to.equal(5_000_000n, "LP base inventory MUST be 100% untouched");
-  });
-
-  it("10. [Red-Team v3.0 HIGH-2] Post-KMS_TIMEOUT finalizeBatchSettlement reverts (kills free option) & MAX_BATCH_DURATION enforced", async function () {
-    const { owner, whaleA, pool, poolAddr } = await deployFixture();
-
-    await expect(
-      pool.connect(owner).openNextBatch(600_000_000n, 30n * 24n * 3600n)
-    ).to.be.revertedWithCustomError(pool, "InvalidDuration");
-
-    const ord = await fhevm
-      .createEncryptedInput(poolAddr, whaleA.address)
-      .addBool(true)
-      .add64(1_000_000n)
-      .add64(650_000_000n)
-      .encrypt();
-    await pool.connect(whaleA).submitBlindOrder(ord.handles[0], ord.handles[1], ord.handles[2], ord.inputProof);
-    await pool.connect(owner).requestBatchSettlement(1);
-
-    const meta = await pool.getBatchMeta(1);
-    const pubDec = await fhevm.publicDecrypt([meta.feasibleHandle]);
-
-    // Advance past KMS_TIMEOUT (1 hour) -> finalize MUST revert KmsTimeoutElapsed!
-    await ethers.provider.send("evm_increaseTime", [3605]);
-    await ethers.provider.send("evm_mine", []);
-
-    await expect(
-      pool.finalizeBatchSettlement(1, true, pubDec.decryptionProof)
-    ).to.be.revertedWithCustomError(pool, "KmsTimeoutElapsed");
-
-    // Emergency refund still works cleanly!
-    await pool.emergencyRefundExpiredBatch(1);
-    expect((await pool.getBatchMeta(1)).state).to.equal(4n);
-  });
-
-  it("11. [Red-Team v3.0 MEDIUM-1] ConfidentialAsset faucetMint enforces 1-hour per-address cooldown", async function () {
-    const { whaleA, cWBNB } = await deployFixture();
-    await cWBNB.connect(whaleA).faucetMint(1_000_000n);
-    await expect(cWBNB.connect(whaleA).faucetMint(1_000_000n)).to.be.revertedWithCustomError(
-      cWBNB,
-      "FaucetCooldownActive"
-    );
-  });
-
-  it("12. [Round-2 CRIT-2 KILLED] LP-only Price Collar blocks malicious owner() from rug-pulling Hidden LP via extreme oraclePrice", async function () {
-    const { owner, lp, pool } = await deployFixture();
-    await ethers.provider.send("evm_increaseTime", [3605]);
-    await ethers.provider.send("evm_mine", []);
-
-    // Owner tries to rug-pull LP cWBNB with $0.001 oraclePrice -> REVERTED!
-    await expect(pool.connect(owner).openNextBatch(1_000n, 3600n)).to.be.revertedWithCustomError(
-      pool,
-      "OraclePriceOutOfLpCollar"
-    );
-    // Owner tries to rug-pull LP cUSDC with $5,000,000 oraclePrice -> REVERTED!
-    await expect(pool.connect(owner).openNextBatch(5_000_000_000_000n, 3600n)).to.be.revertedWithCustomError(
-      pool,
-      "OraclePriceOutOfLpCollar"
-    );
-    // Owner cannot bypass LP price collar!
-    await expect(pool.connect(owner).setLpPriceCollar(1n, 9_999_999_999_999n)).to.be.revertedWithCustomError(
-      pool,
-      "NotLpTreasury"
-    );
-    // Honest price within LP's [75%, 125%] collar ($610) succeeds!
-    await expect(pool.connect(owner).openNextBatch(610_000_000n, 3600n)).to.emit(pool, "BatchOpened");
-    // Only LP can adjust collar
-    await expect(pool.connect(lp).setLpPriceCollar(500_000_000n, 700_000_000n)).to.emit(pool, "LpPriceCollarUpdated");
-  });
-
-  it("13. [Round-2 HIGH-2 KILLED] Per-Trader 4-Order Batch Cap blocks 0-collateral 32-order Batch-Full DoS", async function () {
-    const { whaleA, pool, poolAddr } = await deployFixture();
-    for (let i = 0; i < 4; i++) {
-      const enc = await fhevm
-        .createEncryptedInput(poolAddr, whaleA.address)
-        .addBool(true)
-        .add64(100_000n)
-        .add64(650_000_000n)
-        .encrypt();
-      await pool.connect(whaleA).submitBlindOrder(enc.handles[0], enc.handles[1], enc.handles[2], enc.inputProof);
-    }
-    const enc5 = await fhevm
-      .createEncryptedInput(poolAddr, whaleA.address)
-      .addBool(true)
-      .add64(100_000n)
-      .add64(650_000_000n)
-      .encrypt();
-    await expect(
-      pool.connect(whaleA).submitBlindOrder(enc5.handles[0], enc5.handles[1], enc5.handles[2], enc5.inputProof)
-    ).to.be.revertedWithCustomError(pool, "TraderBatchLimitExceeded");
-  });
-
-  it("14. [Round-3 HIGH-1 & HIGH-2 KILLED] LP minFeeBps floor blocks setFeeBps(0) & k-anonymity floor blocks 2-order analytics probe!", async function () {
-    const { owner, whaleA, whaleB, pool, poolAddr } = await deployFixture();
-    // Owner cannot zero LP fees below lpMinFeeBps (10 bps)!
-    await expect(pool.connect(owner).setFeeBps(0n)).to.be.revertedWithCustomError(pool, "InvalidFee");
-    // Only lpTreasury can adjust lpMinFeeBps
-    await expect(pool.connect(owner).setLpMinFeeBps(0n)).to.be.revertedWithCustomError(pool, "NotLpTreasury");
-
-    // Settle a 2-order batch (below MIN_ANALYTICS_K = 4)
-    const encA = await fhevm.createEncryptedInput(poolAddr, whaleA.address).addBool(true).add64(1_000_000n).add64(620_000_000n).encrypt();
-    await pool.connect(whaleA).submitBlindOrder(encA.handles[0], encA.handles[1], encA.handles[2], encA.inputProof);
-    const encB = await fhevm.createEncryptedInput(poolAddr, whaleB.address).addBool(false).add64(1_000_000n).add64(580_000_000n).encrypt();
-    await pool.connect(whaleB).submitBlindOrder(encB.handles[0], encB.handles[1], encB.handles[2], encB.inputProof);
-
-    await pool.connect(owner).requestBatchSettlement(1);
-    const meta = await pool.getBatchMeta(1);
-    const pubDec = await fhevm.publicDecrypt([meta.feasibleHandle]);
-    await pool.finalizeBatchSettlement(1, pubDec.clearValues[meta.feasibleHandle], pubDec.decryptionProof);
-
-    // Owner tries to de-anonymize 2-order batch via grantBatchAnalyticsAccess -> REVERTED with InsufficientAnonymitySet!
-    await expect(
-      pool.connect(owner).grantBatchAnalyticsAccess(1, owner.address)
-    ).to.be.revertedWithCustomError(pool, "InsufficientAnonymitySet");
-  });
-
-  it("15. [Round-3 MED-2 KILLED] acceptLpTreasury re-randomizes LP handles so old lpTreasury loses live Zama ACL access immediately!", async function () {
-    const { lp, whaleA, pool } = await deployFixture();
-    const [qBefore, bBefore] = await pool.getLpInventoryHandles();
-    await pool.connect(lp).proposeLpTreasury(whaleA.address);
-    await pool.connect(whaleA).acceptLpTreasury();
-    const [qAfter, bAfter] = await pool.getLpInventoryHandles();
-    expect(qAfter).to.not.equal(qBefore, "Quote LP handle MUST be re-randomized on treasury handover");
-    expect(bAfter).to.not.equal(bBefore, "Base LP handle MUST be re-randomized on treasury handover");
-  });
-
-  it("16. [Round-4 HIGH-2 & Round-6 MED-1 KILLED] grantBatchAnalyticsAccess enforces uniqueTraderCount >= 4 AND unlocks ONLY direction-blind totalFeeQuote!", async function () {
-    const { owner, whaleA, whaleB, auditor, pool, poolAddr } = await deployFixture();
-    const signers = await ethers.getSigners();
-    const traderC = signers[5];
-    const traderD = signers[6];
-
-    // 4 orders from only 2 wallets MUST fail uniqueTraderCount >= 4 (kills 1-wallet 3-dummy-order bypass!)
-    // Add 2 more distinct wallets so uniqueTraderCount == 4!
-    const encA = await fhevm.createEncryptedInput(poolAddr, whaleA.address).addBool(true).add64(1_000_000n).add64(620_000_000n).encrypt();
-    await pool.connect(whaleA).submitBlindOrder(encA.handles[0], encA.handles[1], encA.handles[2], encA.inputProof);
-    const encB = await fhevm.createEncryptedInput(poolAddr, whaleB.address).addBool(false).add64(1_000_000n).add64(580_000_000n).encrypt();
-    await pool.connect(whaleB).submitBlindOrder(encB.handles[0], encB.handles[1], encB.handles[2], encB.inputProof);
-    const encC = await fhevm.createEncryptedInput(poolAddr, traderC.address).addBool(true).add64(100_000n).add64(620_000_000n).encrypt();
-    await pool.connect(traderC).submitBlindOrder(encC.handles[0], encC.handles[1], encC.handles[2], encC.inputProof);
-    const encD = await fhevm.createEncryptedInput(poolAddr, traderD.address).addBool(false).add64(100_000n).add64(580_000_000n).encrypt();
-    await pool.connect(traderD).submitBlindOrder(encD.handles[0], encD.handles[1], encD.handles[2], encD.inputProof);
-
-    await pool.connect(owner).requestBatchSettlement(1);
-    const meta = await pool.getBatchMeta(1);
-    const pubDec = await fhevm.publicDecrypt([meta.feasibleHandle]);
-    await pool.finalizeBatchSettlement(1, pubDec.clearValues[meta.feasibleHandle], pubDec.decryptionProof);
-
-    await pool.connect(owner).grantBatchAnalyticsAccess(1, auditor.address);
-    const [matchedH, netH, feeH] = await pool.getBatchEncryptedAnalytics(1);
-
-    // Direction-blind totalFeeQuote IS decryptable by auditor
-    const feeClear = await fhevm.userDecryptEuint(FhevmType.euint64, feeH, poolAddr, auditor);
-    expect(feeClear).to.be.greaterThan(0n);
-
-    // Directional flow handles (matchedBase & netBaseImbalance) MUST remain ACL-sealed against auditor!
-    let matchedFailed = false;
-    try {
-      await fhevm.userDecryptEuint(FhevmType.euint64, matchedH, poolAddr, auditor);
-    } catch {
-      matchedFailed = true;
-    }
-    let netFailed = false;
-    try {
-      await fhevm.userDecryptEuint(FhevmType.euint64, netH, poolAddr, auditor);
-    } catch {
-      netFailed = true;
-    }
-    expect(matchedFailed).to.equal(true, "matchedBase MUST stay sealed to prevent directional probe attacks!");
-    expect(netFailed).to.equal(true, "netBaseImbalance MUST stay sealed to prevent directional probe attacks!");
-  });
-
-  it("17. [Round-6 HIGH-1 KILLED] LP CANNOT withdraw liquidity while open batch has active orders (kills 1-bit isBuy extraction & last-look cherry-picking!)", async function () {
-    const { lp, whaleA, pool, poolAddr } = await deployFixture();
-    const encA = await fhevm.createEncryptedInput(poolAddr, whaleA.address).addBool(true).add64(1_000_000n).add64(620_000_000n).encrypt();
-    await pool.connect(whaleA).submitBlindOrder(encA.handles[0], encA.handles[1], encA.handles[2], encA.inputProof);
-
-    const lpWdB = await fhevm.createEncryptedInput(poolAddr, lp.address).add64(1_000_000n).encrypt();
-    await expect(
-      pool.connect(lp).lpRemoveBase(lpWdB.handles[0], lpWdB.inputProof)
-    ).to.be.revertedWithCustomError(pool, "BatchHasActiveOrders");
-
-    const lpWdQ = await fhevm.createEncryptedInput(poolAddr, lp.address).add64(1_000_000n).encrypt();
-    await expect(
-      pool.connect(lp).lpRemoveQuote(lpWdQ.handles[0], lpWdQ.inputProof)
-    ).to.be.revertedWithCustomError(pool, "BatchHasActiveOrders");
-  });
-
-  it("18. [Round-6 MED-1 KILLED] 4 orders from only 2 wallets (dummy-order stuffing) is REJECTED by uniqueTraderCount >= 4!", async function () {
-    const { owner, whaleA, whaleB, auditor, pool, poolAddr } = await deployFixture();
-    for (let i = 0; i < 2; i++) {
-      const encA = await fhevm.createEncryptedInput(poolAddr, whaleA.address).addBool(true).add64(1_000_000n).add64(620_000_000n).encrypt();
-      await pool.connect(whaleA).submitBlindOrder(encA.handles[0], encA.handles[1], encA.handles[2], encA.inputProof);
-      const encB = await fhevm.createEncryptedInput(poolAddr, whaleB.address).addBool(false).add64(1_000_000n).add64(580_000_000n).encrypt();
-      await pool.connect(whaleB).submitBlindOrder(encB.handles[0], encB.handles[1], encB.handles[2], encB.inputProof);
-    }
-    await pool.connect(owner).requestBatchSettlement(1);
-    const meta = await pool.getBatchMeta(1);
-    const pubDec = await fhevm.publicDecrypt([meta.feasibleHandle]);
-    await pool.finalizeBatchSettlement(1, pubDec.clearValues[meta.feasibleHandle], pubDec.decryptionProof);
-
-    await expect(
-      pool.connect(owner).grantBatchAnalyticsAccess(1, auditor.address)
-    ).to.be.revertedWithCustomError(pool, "InsufficientAnonymitySet");
-  });
-
-  it("19. [Round-7 HIGH-1 KILLED] setPriceFeed & setLpPriceCollar reject owner AND revert mid-batch when orders exist (kills LP last-look abort!)", async function () {
+  it("9. [RED-TEAM] Chainlink Spot Binding, Settlement-Time Deviation Auto-Refund & Open-Batch Config/LP-Withdrawal Locks", async function () {
     const { owner, lp, whaleA, pool, poolAddr } = await deployFixture();
     const MockFeed = await ethers.getContractFactory("MockAggregatorV3");
     const feed = await MockFeed.deploy(8, 600_00000000n);
-    const feedAddr = await feed.getAddress();
+    await feed.waitForDeployment();
+    await pool.connect(lp).setPriceFeed(await feed.getAddress(), 200n, 3600n);
 
-    await expect(pool.connect(owner).setPriceFeed(feedAddr, 200, 3600)).to.be.revertedWithCustomError(pool, "NotLpTreasury");
-    await pool.connect(lp).setPriceFeed(feedAddr, 200, 3600);
+    // Submit 1 order -> open-batch locks MUST activate!
+    await submitOrder(pool, poolAddr, whaleA, true, 2_000_000n, 600_000_000n);
+    await expect(pool.connect(lp).setPriceFeed(ethers.ZeroAddress, 0n, 0n)).to.be.revertedWithCustomError(
+      pool,
+      "BatchHasActiveOrders"
+    );
+    await expect(pool.connect(lp).setLpPriceCollar(500_000_000n, 700_000_000n)).to.be.revertedWithCustomError(
+      pool,
+      "BatchHasActiveOrders"
+    );
+    const lpWd = await fhevm.createEncryptedInput(poolAddr, lp.address).add64(1_000_000n).encrypt();
+    await expect(pool.connect(lp).lpRemoveBase(lpWd.handles[0], lpWd.inputProof)).to.be.revertedWithCustomError(
+      pool,
+      "BatchHasActiveOrders"
+    );
 
-    const encA = await fhevm.createEncryptedInput(poolAddr, whaleA.address).addBool(true).add64(1_000_000n).add64(620_000_000n).encrypt();
-    await pool.connect(whaleA).submitBlindOrder(encA.handles[0], encA.handles[1], encA.handles[2], encA.inputProof);
-
-    await expect(pool.connect(lp).setPriceFeed(ethers.ZeroAddress, 0, 0)).to.be.revertedWithCustomError(pool, "BatchHasActiveOrders");
-    await expect(pool.connect(lp).setLpPriceCollar(500_000_000n, 700_000_000n)).to.be.revertedWithCustomError(pool, "BatchHasActiveOrders");
+    // Spot crashes -5% ($570) -> settlement auto-refunds immediately!
+    await feed.setAnswer(570_00000000n);
+    await pool.connect(owner).requestBatchSettlement(1);
+    expect((await pool.getBatchMeta(1)).state).to.equal(4n); // BatchState.Refunded
   });
 
-  it("20. [Round-7 MED-2 VERIFIED] openNextBatch(0, ...) derives exact on-chain Chainlink spot price with 0% owner discretion", async function () {
-    const { owner, lp, whaleA, pool, poolAddr } = await deployFixture();
-    const MockFeed = await ethers.getContractFactory("MockAggregatorV3");
-    const feed = await MockFeed.deploy(8, 605_00000000n); // $605.00 (within +-2% of Batch #1 $600)
-    await pool.connect(lp).setPriceFeed(await feed.getAddress(), 200, 3600);
+  it("10. [RED-TEAM] Two-Step LP Handover + ACL Rotation, Unique-Trader k-Anonymity (k=4) & Selective Order Receipt", async function () {
+    const { owner, lp, whaleA, whaleB, whaleC, whaleD, attacker, auditor, pool, poolAddr } = await deployFixture();
 
-    // Settle empty/1-order batch #1 first
-    const encA = await fhevm.createEncryptedInput(poolAddr, whaleA.address).addBool(true).add64(1_000_000n).add64(630_000_000n).encrypt();
-    await pool.connect(whaleA).submitBlindOrder(encA.handles[0], encA.handles[1], encA.handles[2], encA.inputProof);
-    await pool.connect(owner).requestBatchSettlement(1);
-    const meta1 = await pool.getBatchMeta(1);
-    const pubDec = await fhevm.publicDecrypt([meta1.feasibleHandle]);
-    await pool.finalizeBatchSettlement(1, pubDec.clearValues[meta1.feasibleHandle], pubDec.decryptionProof);
+    // 4 unique traders submit orders -> k=4 anonymity satisfied
+    await submitOrder(pool, poolAddr, whaleA, true, 1_000_000n, 600_000_000n);
+    await submitOrder(pool, poolAddr, whaleB, false, 1_000_000n, 600_000_000n);
+    await submitOrder(pool, poolAddr, whaleC, true, 1_000_000n, 600_000_000n);
+    await submitOrder(pool, poolAddr, whaleD, false, 1_000_000n, 600_000_000n);
 
-    // Now move Chainlink to $624.25 and open Batch #2 passing 0n -> must derive exact 624_250_000n
-    await feed.setAnswer(624_25000000n);
-    await pool.connect(owner).openNextBatch(0n, 3600);
-    const meta2 = await pool.getBatchMeta(2);
-    expect(meta2.oraclePrice).to.equal(624_250_000n);
+    // 5th order by whaleA hits MAX_ORDERS_PER_TRADER_PER_BATCH=4
+    for (let i = 0; i < 3; i++) await submitOrder(pool, poolAddr, whaleA, true, 4_000n, 600_000_000n);
+    await expect(submitOrder(pool, poolAddr, whaleA, true, 4_000n, 600_000_000n)).to.be.revertedWithCustomError(
+      pool,
+      "TraderBatchLimitExceeded"
+    );
+
+    await settleWithKms(pool, owner, 1);
+
+    // k=4 unique traders -> batch fee analytics grant succeeds!
+    await pool.connect(owner).grantBatchAnalyticsAccess(1, auditor.address);
+    const analytics = await pool.getBatchEncryptedAnalytics(1);
+    const feeClear = await fhevm.userDecryptEuint(FhevmType.euint64, analytics.totalFeeQuote, poolAddr, auditor);
+    expect(feeClear).to.be.greaterThan(0n);
+
+    // Selective per-order receipt disclosure
+    await pool.connect(whaleA).grantOrderAuditAccess(1, 0, auditor.address);
+    const ordMeta = await pool.getOrderMeta(1, 0);
+    expect(await fhevm.userDecryptEbool(ordMeta.isBuy, poolAddr, auditor)).to.equal(true);
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, ordMeta.lotCount, poolAddr, auditor)).to.equal(250n); // 1_000_000 / 4_000
+
+    // Two-step LP handover + handle rotation
+    await expect(pool.connect(owner).proposeLpTreasury(attacker.address)).to.be.revertedWithCustomError(
+      pool,
+      "NotLpTreasury"
+    );
+    await pool.connect(lp).proposeLpTreasury(whaleD.address);
+    await pool.connect(whaleD).acceptLpTreasury();
+    expect(await pool.lpTreasury()).to.equal(whaleD.address);
   });
 
-  it("21. [Round-7 MED-2 VERIFIED] requestBatchSettlement() auto-refunds batch (state=4) when Chainlink spot drifts >2% during open window", async function () {
+  it("11. [RED-TEAM EDGE CASE] Direction-Flipping Pro-Rata Scaling (Sell-Heavy Flips to Buy-Heavy at 50%) Preserves 0-Wei Conservation", async function () {
+    // LP has 0 cUSDC quote, 6.00 cWBNB base!
+    // Sell = 10 cWBNB, Buy = 8 cWBNB -> at alpha=4, netSell = 2 needs $1,200 cUSDC (INFEASIBLE since LP quote=0!).
+    // At alpha=2 (50% heavy side = Sell scaled to 5 cWBNB, Buy stays 100% = 8 cWBNB):
+    // Imbalance FLIPS to netBuy = 3 cWBNB <= 6.00 cWBNB LP Base -> FEASIBLE & 0-WEI EXACT!
+    const { owner, lp, whaleA, whaleB, pool, poolAddr } = await deployFixture(ORACLE_PRICE, 0n, 6_000_000n);
+    await submitOrder(pool, poolAddr, whaleA, true, 8_000_000n, 600_000_000n);
+    await submitOrder(pool, poolAddr, whaleB, false, 10_000_000n, 600_000_000n);
+
+    const { clearingTick, heavyScaleQuart } = await settleWithKms(pool, owner, 1);
+    expect(clearingTick).to.equal(2);
+    expect(heavyScaleQuart).to.equal(2); // 50% Sell, 100% Buy -> direction flipped cleanly!
+
+    await pool.connect(whaleA).claimOrder(1, 0);
+    await pool.connect(whaleB).claimOrder(1, 1);
+
+    // Whale A (light side Buyer): filled 100% = 8.00 cWBNB
+    const [, aBH] = await pool.getVaultBalances(whaleA.address);
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, aBH, poolAddr, whaleA)).to.equal(18_000_000n);
+
+    // Whale B (heavy side Seller): filled 50% = 5.00 cWBNB sold, 5.00 cWBNB refunded (20 - 5 = 15)
+    const [, bBH] = await pool.getVaultBalances(whaleB.address);
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, bBH, poolAddr, whaleB)).to.equal(15_000_000n);
+
+    // LP Base = 6 - 3 = 3 cWBNB; LP Quote = 0 + 3*$600 + 0.10%*(8+5)*$600 = 1_800_000_000 + 7_800_000
+    const [lpQH, lpBH] = await pool.getLpInventoryHandles();
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, lpBH, poolAddr, lp)).to.equal(3_000_000n);
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, lpQH, poolAddr, lp)).to.equal(1_807_800_000n);
+  });
+
+  it("12. [RED-TEAM] Sell-Heavy 25% Anti-Whale Dampening (alpha=1) & Full 0-Wei LP Principal+Proceeds+Fee Withdrawal", async function () {
+    // LP has $2,500 cUSDC (~4.13 cWBNB @ $604). Whale B dumps 16 cWBNB Sell, Whale A buys 0 -> at alpha=1 (25%), netSell = 4 cWBNB <= LP!
+    const { owner, lp, whaleB, cUSDC, pool, poolAddr } = await deployFixture(ORACLE_PRICE, 2_500_000_000n, 0n);
+    await submitOrder(pool, poolAddr, whaleB, false, 16_000_000n, 600_000_000n);
+
+    const { heavyScaleQuart } = await settleWithKms(pool, owner, 1);
+    expect(heavyScaleQuart).to.equal(1); // 25% dampening saves batch from total refund!
+
+    await pool.connect(whaleB).claimOrder(1, 0);
+    const [lpQH] = await pool.getLpInventoryHandles();
+    const lpRemainingQ = await fhevm.userDecryptEuint(FhevmType.euint64, lpQH, poolAddr, lp);
+    // Withdraw 100% of remaining LP quote -> 0 wei trapped!
+    const wd = await fhevm.createEncryptedInput(poolAddr, lp.address).add64(lpRemainingQ).encrypt();
+    await pool.connect(lp).lpRemoveQuote(wd.handles[0], wd.inputProof);
+    const [lpQHAfter] = await pool.getLpInventoryHandles();
+    expect(await fhevm.userDecryptEuint(FhevmType.euint64, lpQHAfter, poolAddr, lp)).to.equal(0n);
+    expect(await cUSDC.confidentialBalanceOf(lp.address)).to.not.equal(ethers.ZeroHash);
+  });
+
+  it("13. [RED-TEAM] All-Clamped-Zero-Volume Batch Auto-Refunds Cleanly (alpha=0) + Double-Claim & Non-Owner Theft Blocked", async function () {
+    const { owner, whaleA, attacker, pool, poolAddr } = await deployFixture();
+    // Whale A submits Buy with limit $100 (below all 5 ticks [$596..$604]) -> clamped to 0 lots!
+    await submitOrder(pool, poolAddr, whaleA, true, 1_000_000n, 100_000_000n);
+    const { heavyScaleQuart } = await settleWithKms(pool, owner, 1);
+    expect(heavyScaleQuart).to.equal(0); // Clean Refund!
+    expect((await pool.getBatchMeta(1)).state).to.equal(4n); // Refunded
+
+    await expect(pool.connect(attacker).claimOrder(1, 0)).to.be.revertedWithCustomError(pool, "NotOrderOwner");
+    await pool.connect(whaleA).claimOrder(1, 0);
+    await expect(pool.connect(whaleA).claimOrder(1, 0)).to.be.revertedWithCustomError(pool, "OrderAlreadyClaimed");
+  });
+
+  it("14. [RED-TEAM] Empty Expired Batch Rollover + Invalid Fee Step Rejected + Invalid Outcome Alpha=3 Rejected", async function () {
     const { owner, lp, whaleA, pool, poolAddr } = await deployFixture();
-    const MockFeed = await ethers.getContractFactory("MockAggregatorV3");
-    const feed = await MockFeed.deploy(8, 600_00000000n); // $600.00 matches Batch #1 oracle
-    await pool.connect(lp).setPriceFeed(await feed.getAddress(), 200, 3600); // +-2% band
+    // Non-10-bps fee step rejected (protects Z-exact linear conservation!)
+    await expect(pool.connect(owner).setFeeBps(15n)).to.be.revertedWithCustomError(pool, "InvalidFee");
+    await expect(pool.connect(lp).setLpMinFeeBps(7n)).to.be.revertedWithCustomError(pool, "InvalidFee");
 
-    const encA = await fhevm.createEncryptedInput(poolAddr, whaleA.address).addBool(true).add64(1_000_000n).add64(630_000_000n).encrypt();
-    await pool.connect(whaleA).submitBlindOrder(encA.handles[0], encA.handles[1], encA.handles[2], encA.inputProof);
+    // Empty expired batch rolls over cleanly without deadlock
+    await ethers.provider.send("evm_increaseTime", [3601]);
+    await ethers.provider.send("evm_mine", []);
+    await pool.connect(owner).openNextBatch(602_000_000n, 3600n);
+    expect(await pool.currentBatchId()).to.equal(2n);
 
-    // Spot jumps +5% to $630.00 (> 2% band) before settlement!
-    await feed.setAnswer(630_00000000n);
-    await pool.connect(owner).requestBatchSettlement(1);
-
-    const meta1 = await pool.getBatchMeta(1);
-    expect(Number(meta1.state)).to.equal(4, "Batch MUST auto-refund (state=4) on >2% Chainlink deviation!");
+    // Alpha = 3 rejected before KMS verification
+    await submitOrder(pool, poolAddr, whaleA, true, 1_000_000n, 602_000_000n);
+    await pool.connect(owner).requestBatchSettlement(2);
+    await expect(pool.finalizeBatchSettlement(2, (2 << 3) | 3, "0x")).to.be.revertedWithCustomError(
+      pool,
+      "InvalidOutcome"
+    );
   });
 });

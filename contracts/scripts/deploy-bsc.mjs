@@ -11,7 +11,7 @@ dotenv.config({ path: path.join(REPO_ROOT, "contracts/.env") });
 const ZAMA_BSC_TESTNET = {
   chainId: 97,
   gatewayChainId: 10901,
-  rpcUrl: process.env.BSC_TESTNET_RPC || "https://data-seed-prebsc-1-s1.bnbchain.org:8545",
+  rpcUrl: "https://bsc-testnet-rpc.publicnode.com",
   explorerUrl: "https://testnet.bscscan.com",
   relayerUrl: "https://relayer.testnet.zama.org",
   aclHost: "0x9Adac873Ae2f737AF011f0778305Cff0B220ac36",
@@ -23,6 +23,8 @@ const ZAMA_BSC_TESTNET = {
   usdcMock: "0xF468c93b4F9c5Fc72698d0674B7C5c61ceD124DC",
   cUsdcMock: "0xbD875FBC6048461f703691793049Da082CeF9e78",
 };
+const CHAINLINK_BNB_USD = "0x2514895c72f50D8bd4B4F9b1110F0D6bD2c97526";
+const EXISTING_CWBNB = "0xAbc71D1B29Bbe3f679b2e2b61Fb9EfA907137840";
 
 function loadArtifact(contractPath, contractName) {
   const full = path.join(REPO_ROOT, "contracts/artifacts/contracts", contractPath, `${contractName}.json`);
@@ -33,88 +35,56 @@ async function main() {
   if (!process.env.DEPLOYER_PRIVATE_KEY) throw new Error("Missing DEPLOYER_PRIVATE_KEY in contracts/.env");
   const provider = new ethers.JsonRpcProvider(ZAMA_BSC_TESTNET.rpcUrl);
   const deployer = new ethers.Wallet(process.env.DEPLOYER_PRIVATE_KEY, provider);
-  const net = await provider.getNetwork();
-  const bal = await provider.getBalance(deployer.address);
+  const balBefore = await provider.getBalance(deployer.address);
+  console.log("=== OblivionPool v4.0 — BSC Testnet Deployment ===");
+  console.log("Deployer:", deployer.address, "| Balance:", ethers.formatEther(balBefore), "tBNB");
 
-  console.log("=== OblivionPool v3.2 — BSC Testnet Deployment ===");
-  console.log("Chain ID:", net.chainId.toString());
-  console.log("Deployer:", deployer.address);
-  console.log("Balance: ", ethers.formatEther(bal), "tBNB");
-  if (net.chainId !== 97n) throw new Error(`Expected chainId 97, got ${net.chainId}`);
-
-  // Read live Chainlink BNB/USD feed on BSC Testnet so initial price & [75%, 125%] collar track live market!
-  const CHAINLINK_BNB_USD = "0x2514895c72f50D8bd4B4F9b1110F0D6bD2c97526";
-  let ORACLE_PRICE = 450_000_000n;
-  try {
-    const cl = new ethers.Contract(
-      CHAINLINK_BNB_USD,
-      [
-        "function decimals() view returns (uint8)",
-        "function latestRoundData() view returns (uint80,int256,uint256,uint256,uint80)",
-      ],
-      provider
-    );
-    const [rd, dec] = await Promise.all([cl.latestRoundData(), cl.decimals()]);
-    const scaled = Number(dec) >= 6 ? BigInt(rd[1]) / 10n ** BigInt(Number(dec) - 6) : BigInt(rd[1]) * 10n ** BigInt(6 - Number(dec));
-    if (scaled > 50_000_000n && scaled < 5_000_000_000n) {
-      ORACLE_PRICE = scaled;
-    }
-    console.log("Live Chainlink BNB/USD scaled (6 dec):", ORACLE_PRICE.toString(), `($${(Number(ORACLE_PRICE) / 1e6).toFixed(2)})`);
-  } catch (e) {
-    console.log("Chainlink fallback price used:", ORACLE_PRICE.toString());
-  }
-
-  // 1. Deploy ConfidentialAsset (cWBNB)
-  console.log("\n[1/2] Deploying ConfidentialAsset (cWBNB)...");
-  const assetArt = loadArtifact("ConfidentialAsset.sol", "ConfidentialAsset");
-  const AssetFactory = new ethers.ContractFactory(assetArt.abi, assetArt.bytecode, deployer);
-  const cWBNB = await AssetFactory.deploy(
-    "Confidential WBNB",
-    "cWBNB",
-    "https://oblivionpool.vercel.app/metadata/cwbnb.json",
-    50_000_000n,
-    deployer.address
+  const cl = new ethers.Contract(
+    CHAINLINK_BNB_USD,
+    [
+      "function decimals() view returns (uint8)",
+      "function latestRoundData() view returns (uint80,int256,uint256,uint256,uint80)",
+    ],
+    provider
   );
-  const cWbnbTx = cWBNB.deploymentTransaction();
-  console.log("  tx sent:", cWbnbTx.hash);
-  await cWBNB.waitForDeployment();
-  const cWbnbAddr = await cWBNB.getAddress();
-  console.log("  cWBNB deployed:", cWbnbAddr);
-
-  // 2. Deploy OblivionPool v3.2 paired with Zama's OFFICIAL cUSDCMock (ERC-7984)
-  console.log("\n[2/2] Deploying OblivionPool v3.2 (paired with Zama official cUSDCMock + Chainlink BNB/USD)...");
-  const BATCH_DURATION = 3600n;
-  const FEE_BPS = 10n; // 0.10%
+  const [rd, dec] = await Promise.all([cl.latestRoundData(), cl.decimals()]);
+  const rawScaled =
+    Number(dec) >= 6
+      ? BigInt(rd[1]) / 10n ** BigInt(Number(dec) - 6)
+      : BigInt(rd[1]) * 10n ** BigInt(6 - Number(dec));
+  const snappedOracle = (rawScaled / 1_000_000n) * 1_000_000n;
+  console.log("Live Chainlink BNB/USD:", rawScaled.toString(), "-> Snapped dollar grid:", snappedOracle.toString());
 
   const poolArt = loadArtifact("OblivionPool.sol", "OblivionPool");
   const PoolFactory = new ethers.ContractFactory(poolArt.abi, poolArt.bytecode, deployer);
   const pool = await PoolFactory.deploy(
     ZAMA_BSC_TESTNET.cUsdcMock,
-    cWbnbAddr,
-    ORACLE_PRICE,
-    BATCH_DURATION,
-    FEE_BPS,
+    EXISTING_CWBNB,
+    snappedOracle,
+    3600n,
+    10n, // 0.10% Z-linear fee step
     deployer.address,
     deployer.address
   );
-  const poolTx = pool.deploymentTransaction();
-  console.log("  tx sent:", poolTx.hash);
+  const deployTx = pool.deploymentTransaction();
+  console.log("OblivionPool v4.0 deploy tx:", deployTx.hash);
   await pool.waitForDeployment();
   const poolAddr = await pool.getAddress();
-  console.log("  OblivionPool v3.2 deployed:", poolAddr);
+  console.log("OblivionPool v4.0 deployed:", poolAddr);
 
-  // Bind on-chain Chainlink BNB/USD price band (+-2.00%, 24h testnet staleness) via onlyLpTreasury!
   const txFeed = await pool.setPriceFeed(CHAINLINK_BNB_USD, 200n, 86400n);
   await txFeed.wait();
-  console.log("  Bound on-chain Chainlink BNB/USD priceFeed (+-2% band):", txFeed.hash);
+  console.log("Bound Chainlink BNB/USD priceFeed tx:", txFeed.hash);
 
-  const outDir = path.join(REPO_ROOT, "deployments");
-  fs.mkdirSync(outDir, { recursive: true });
-  const outPath = path.join(outDir, "bscTestnet.json");
+  const ticks = await pool.getBatchTickPrices(1);
+  const protoId = await pool.confidentialProtocolId();
+  console.log("Batch #1 5-tick call auction grid:", ticks.map((t) => "$" + (Number(t) / 1e6).toFixed(2)).join(", "));
+  console.log("Zama confidentialProtocolId():", protoId.toString());
 
-  const payload = {
+  const manifest = {
     network: "bscTestnet",
     chainId: 97,
+    version: "4.0.0",
     deployedAt: new Date().toISOString(),
     deployer: deployer.address,
     lpTreasury: deployer.address,
@@ -122,23 +92,25 @@ async function main() {
     contracts: {
       usdcMock: ZAMA_BSC_TESTNET.usdcMock,
       cQuote_cUSDCMock: ZAMA_BSC_TESTNET.cUsdcMock,
-      cBase_cWBNB: cWbnbAddr,
+      cBase_cWBNB: EXISTING_CWBNB,
       oblivionPool: poolAddr,
+      chainlinkBnbUsd: CHAINLINK_BNB_USD,
     },
     deployTxs: {
-      cWBNB: cWbnbTx.hash,
-      oblivionPool: poolTx.hash,
+      oblivionPoolV4: deployTx.hash,
+      bindChainlinkFeed: txFeed.hash,
     },
     initialParams: {
-      oraclePrice: ORACLE_PRICE.toString(),
-      feeBps: FEE_BPS.toString(),
-      batchDurationSeconds: BATCH_DURATION.toString(),
+      oraclePrice: snappedOracle.toString(),
+      tickPrices: ticks.map((t) => t.toString()),
+      feeBps: "10",
+      batchDurationSeconds: "3600",
+      confidentialProtocolId: protoId.toString(),
     },
-    liveE2E: null,
   };
-
-  fs.writeFileSync(outPath, JSON.stringify(payload, null, 2));
-  console.log("\nSaved deployment manifest to:", outPath);
+  fs.writeFileSync(path.join(REPO_ROOT, "deployments/bscTestnet.json"), JSON.stringify(manifest, null, 2));
+  const balAfter = await provider.getBalance(deployer.address);
+  console.log("Gas spent:", ethers.formatEther(balBefore - balAfter), "tBNB | Remaining:", ethers.formatEther(balAfter));
 }
 
 main().catch((err) => {

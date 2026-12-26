@@ -190,7 +190,7 @@ export async function POST(req: NextRequest) {
       meta = await poolOwner.getBatchMeta(batchId);
     }
 
-    // Round-8 FIX: Handle OblivionPool v3.4 settlement-time Chainlink deviation auto-refund (`state === 4`) gracefully!
+    // Round-8 FIX: Handle OblivionPool v4.0 settlement-time Chainlink deviation auto-refund (`state === 4`) gracefully!
     // If Chainlink BNB/USD moved > 2% during the open window, requestBatchSettlement() auto-refunds the batch to protect Hidden LP.
     if (Number(meta.state) === 4) {
       const orderCount = Number(meta.orderCount);
@@ -240,12 +240,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const feasibleHandle = String(meta.feasibleHandle);
+    const outcomeHandle = String(meta.outcomeHandle);
     const tKms0 = Date.now();
     let pubDec: { clearValues: Record<string, bigint | boolean | string>; decryptionProof: string } | null = null;
     for (let attempt = 1; attempt <= 12; attempt++) {
       try {
-        pubDec = await fhe.publicDecrypt([feasibleHandle]);
+        pubDec = await fhe.publicDecrypt([outcomeHandle]);
         if (pubDec?.decryptionProof) break;
       } catch {
         // KMS signing in progress
@@ -256,8 +256,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           ok: false,
-          error: "Zama KMS is still signing this batch's 1-bit proof — click again in 10 seconds to finalize!",
-          feasibleHandle,
+          error: "Zama KMS is still signing this batch's 6-bit clearing outcome proof — click again in 10 seconds to finalize!",
+          feasibleHandle: outcomeHandle,
           steps,
         },
         { status: 202 }
@@ -265,20 +265,23 @@ export async function POST(req: NextRequest) {
     }
 
     const kmsMs = Date.now() - tKms0;
-    const clearFeasible = Boolean(
-      pubDec.clearValues?.[feasibleHandle] ??
-        pubDec.clearValues?.[feasibleHandle.toLowerCase()] ??
-        Object.values(pubDec.clearValues || {})[0]
-    );
+    const rawVal =
+      pubDec.clearValues?.[outcomeHandle] ??
+      pubDec.clearValues?.[outcomeHandle.toLowerCase()] ??
+      Object.values(pubDec.clearValues || {})[0];
+    const packedOutcome = Number(rawVal);
+    const clearingTick = packedOutcome >> 3;
+    const heavyScaleQuart = packedOutcome & 7;
+    const clearFeasible = heavyScaleQuart > 0;
     const proofBytes = (pubDec.decryptionProof.length - 2) / 2;
 
-    const txFin = await poolOwner.finalizeBatchSettlement(batchId, clearFeasible, pubDec.decryptionProof);
+    const txFin = await poolOwner.finalizeBatchSettlement(batchId, packedOutcome, pubDec.decryptionProof);
     await txFin.wait();
     steps.push({
-      step: `3. Zama KMS 1-Bit Finalization (FHE.checkSignatures)`,
+      step: `3. Zama KMS 6-Bit Uniform Clearing Finalization (FHE.checkSignatures)`,
       txHash: txFin.hash,
       url: bscTxUrl(txFin.hash),
-      detail: `Decrypted 1 bit feasible=${clearFeasible} (${proofBytes}-byte threshold proof in ${kmsMs}ms)`,
+      detail: `Decrypted packedOutcome=${packedOutcome} (tick=${clearingTick}, heavyScale=${heavyScaleQuart * 25}%, ${proofBytes}-byte threshold proof in ${kmsMs}ms)`,
     });
 
     // Auto-claim all demo orders belonging to Trader A / Trader B so vault balances recycle cleanly
@@ -322,8 +325,10 @@ export async function POST(req: NextRequest) {
       settledBatchId: batchId,
       newOpenBatchId: newBatchId,
       newOraclePriceUsd: nextPriceUsd,
-      feasibleHandle,
+      feasibleHandle: outcomeHandle,
       kmsDecryptedBit: clearFeasible,
+      clearingTick,
+      heavyScaleQuart,
       kmsProofBytes: proofBytes,
       kmsLatencyMs: kmsMs,
       steps,

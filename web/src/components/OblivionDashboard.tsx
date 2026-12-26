@@ -612,7 +612,7 @@ export default function OblivionDashboard() {
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-lg font-bold tracking-tight text-white">OblivionPool</h1>
                 <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                  v3.4 FHEVM
+                  v4.0 FHEVM
                 </span>
                 <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                   BSC Testnet · 97

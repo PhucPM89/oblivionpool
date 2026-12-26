@@ -32,9 +32,10 @@ export async function GET() {
     // Round-6 LOW-MEDIUM FIX: Parallelize batch + order RPC fetches via Promise.all instead of 90 sequential awaits!
     const batches = await Promise.all(
       batchIds.map(async (id) => {
-        const [meta, analytics] = await Promise.all([
+        const [meta, analytics, tickPricesRaw] = await Promise.all([
           pool.getBatchMeta(id),
           pool.getBatchEncryptedAnalytics(id),
+          pool.getBatchTickPrices(id),
         ]);
         const orderCount = Number(meta.orderCount);
         const orderIndices = Array.from({ length: Math.min(orderCount, 32) }, (_, j) => j);
@@ -45,9 +46,9 @@ export async function GET() {
               index: j,
               trader: o.trader,
               isBuyHandle: o.isBuy,
-              effectiveBaseHandle: o.effectiveBase,
-              quoteAtMidHandle: o.quoteAtMid,
-              feeQuoteHandle: o.feeQuote,
+              effectiveBaseHandle: o.lotCount,
+              quoteAtMidHandle: o.limitPrice,
+              feeQuoteHandle: o.lockedQuote,
               claimed: Boolean(o.claimed),
             };
           })
@@ -56,13 +57,18 @@ export async function GET() {
           id,
           oraclePrice: Number(meta.oraclePrice) / 1e6,
           oraclePriceRaw: meta.oraclePrice.toString(),
+          tickPrices: (tickPricesRaw as bigint[]).map((t) => Number(t) / 1e6),
+          clearingTick: Number(meta.clearingTick),
+          clearingPrice: Number(meta.clearingPrice) / 1e6,
+          heavyScaleQuart: Number(meta.heavyScaleQuart),
           openedAt: Number(meta.openedAt),
           closesAt: Number(meta.closesAt),
           settlementRequestedAt: Number(meta.settlementRequestedAt),
           orderCount,
           stateCode: Number(meta.state),
           state: STATE_LABELS[Number(meta.state)] || "Unknown",
-          feasibleHandle: meta.feasibleHandle,
+          feasibleHandle: meta.outcomeHandle,
+          outcomeHandle: meta.outcomeHandle,
           analyticsHandles: {
             matchedBase: analytics.matchedBase,
             netBaseImbalance: analytics.netBaseImbalance,
