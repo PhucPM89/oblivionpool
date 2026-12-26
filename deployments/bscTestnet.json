@@ -1,8 +1,8 @@
 {
   "network": "bscTestnet",
   "chainId": 97,
-  "version": "6.0.0",
-  "deployedAt": "2026-12-26T10:34:33.100Z",
+  "version": "7.0.0",
+  "deployedAt": "2026-12-26T16:15:31.883Z",
   "deployer": "0xC98302d93a5F851bC31aFC75877432774B9938fF",
   "lpTreasury": "0xC98302d93a5F851bC31aFC75877432774B9938fF",
   "zamaProtocol": {
@@ -24,26 +24,73 @@
     "usdcMock": "0xF468c93b4F9c5Fc72698d0674B7C5c61ceD124DC",
     "cQuote_cUSDCMock": "0xbD875FBC6048461f703691793049Da082CeF9e78",
     "cBase_cWBNB": "0xAbc71D1B29Bbe3f679b2e2b61Fb9EfA907137840",
-    "oblivionClearingLib": "0xA4d1149d3D28e02D2F76a5F41e5EAb3AC9C19FC1",
-    "oblivionPool": "0x4E7cF108DF5F67F7F1941Ce4fCCBe2923116C286",
+    "oblivionClearingLib": "0x554729dC2d70f29d243bdc2EE070FdE600c2042a",
+    "oblivionPool": "0x8922CF3AC0032248cD57CE506A2c10AE7e6b9af7",
     "chainlinkBnbUsd": "0x2514895c72f50D8bd4B4F9b1110F0D6bD2c97526"
   },
   "deployTxs": {
-    "oblivionClearingLibV6": "0xc59db7dfb611c80e3697510cb8d5dc6dbab4b131949430deeb066fe96e95f047",
-    "oblivionPoolV6": "0x1f7bcab74850fb2caf68ca8f851ad9241613149f1d335280d50dfab28b12e25a",
-    "bindChainlinkFeed": "0x903e071cfacba6607caab911356c97501e7f615dad230043028424622164a28f"
+    "oblivionClearingLibV7": "0xc7cc2d190ba9bdf96ee715dbc98547891cadaf8d5d4f083528608d0d57cf9ec8",
+    "oblivionPoolV7": "0x377707b53e7978754e1bf91d74f4f9eac3d8cb5abcc34fac205b6abd7531b2da",
+    "bindChainlinkFeed": "0x4ceaf0fa88ff57eb0f9abfe94076c25fd95bd8918bd824d69e2dd0fa0e75e87c"
   },
   "initialParams": {
-    "oraclePrice": "464000000",
+    "oraclePrice": "466000000",
     "tickPrices": [
-      "460000000",
       "462000000",
       "464000000",
       "466000000",
-      "468000000"
+      "468000000",
+      "470000000"
     ],
     "feeBps": "10",
     "batchDurationSeconds": "3600",
     "confidentialProtocolId": "10001"
+  },
+  "liveE2E": {
+    "executedAt": "2026-12-26T16:22:17.714Z",
+    "traderA": "0xC98302d93a5F851bC31aFC75877432774B9938fF",
+    "traderB": "0xCc28c85FB362a9de0B70Fb6A2a18149ea82f53D2",
+    "stealthRecipient0Nonce": "0x49a8D5945584548E17E441a2b9fDefC9ce316100",
+    "stealthCommitment": "0x54a6400b0f1a0a10f045e9db7a9127d60dfad2bc6528b0518d3da75991989a43",
+    "batchId": 1,
+    "oraclePrice": "466000000",
+    "clearingTick": 4,
+    "clearingPrice": "470000000",
+    "heavyScaleQuart": 4,
+    "orderA": "ENCRYPTED BUY 10.00 cWBNB (limit <= $470.00)",
+    "orderB": "ENCRYPTED SELL 9.00 cWBNB (limit >= $462.00)",
+    "agentAttackOrder": "PROMPT-INJECTED AI AGENT BUY 10.00 cWBNB (> 1,000 cUSDC encrypted cap) -> SILENTLY CLAMPED TO 0",
+    "gasInvariance": {
+      "buyGas": "2506488",
+      "sellGas": "2524464",
+      "agentClampedGas": "2855645",
+      "buyLogCount": 117,
+      "sellLogCount": 117,
+      "agentClampedLogCount": 135
+    },
+    "outcomeHandle": "0xd2a87ccd81263b8e694bf4abbc012b56a206cdbf3fff00000000000000610200",
+    "kmsDecryptedPackedOutcome": 36,
+    "kmsProofBytes": 456,
+    "txs": {
+      "fundTraderB": "0x9a6f1318c779c590f63df5c738c51676f162a9b71eec5c2815ef11bb319f19ca",
+      "mintUsdcA": "0x263f59cedb6677400d546fd6f10f9daae4ccfc9eaa171f4082fd22a55b25d789",
+      "wrapCusdcA": "0x3f8e6c8db31c0ceeca138d0cd476d6629cf815760121be9b22ba02d396f8c9c2",
+      "wrapCusdcB": "0x2e1e4eb0668271d3a1e41728446282d762eb67efeb147c0d8bc004d014e8e2f7",
+      "lpAddQuote": "0x8c4ad7a22c6481fa2327373acdb2be6a5e75ac3758e386f0249b1f924f20bccb",
+      "lpAddBase": "0x29db10ffe5c417974cbbe22ba4a53beb45936c0b03dbf4ded736a9a3f861b9c1",
+      "depositQuoteA": "0xf8610720b1a51d9d22c61f5580a22ba952dfc7990e7d88dbe5cd30be3173a7e3",
+      "depositBaseB": "0x45b5266270bd183d1e9319a28f72ba6116342605e334c441926f3aea5b23159d",
+      "setAgentCap": "0xf56f2141695539889a3d9809ece1242de381c800253d8c25634e84ea89257075",
+      "submitBlindOrderA": "0x0bc5596b5516ecce9d1d11f23fd20283a2c1975954e1150bbd83bea2039f7be6",
+      "submitBlindOrderB": "0x1e08e90ddd122908f5ef6f50b1fda65fd11d2fe0c2743bb03d5682d80488ec72",
+      "submitAgentOverCapClamped": "0x466b78646ed1c84cd8bb0c1a183e76a6d2fc4f093e1a05a59f7a72714d6c6db0",
+      "requestBatchSettlement": "0x36746f981b37e1f83d76b71f1eabf57addb12907ee8ebccd806fafc08f243789",
+      "finalizeBatchSettlement": "0x3708f66c0ce9be5f6e0dee77f5e5ebbd07b5a4503b35b3fd533df9ea1f87aa41",
+      "armStealthClaimA": "0xec82836061a67c721ba2dea473c87ee33117936d27706eb6bd39e39fd3646e07",
+      "claimOrderAStealth": "0x54cefee998384d0c884d496ad2f8e1279c1fa406ae7a5b205f903b5db6af0e2d",
+      "claimOrderB": "0x710e521029223a8e608b6a9b6c447337f4a92ed12ba996da20dc88fff049ee62",
+      "claimOrderAgentClamped": "0x1e8f2f8b4aa0d725178e32d18a3ed9f00a1a524faa1e9adf5a347ac0c9882dcc",
+      "openBatch2Permissionless": "0x3ae4897d7b1bba3fbb4a580a138a2a37fa99b93594b253121a9afe56d629c078"
+    }
   }
 }

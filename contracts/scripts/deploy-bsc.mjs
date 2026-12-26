@@ -36,7 +36,7 @@ async function main() {
   const provider = new ethers.JsonRpcProvider(ZAMA_BSC_TESTNET.rpcUrl);
   const deployer = new ethers.Wallet(process.env.DEPLOYER_PRIVATE_KEY, provider);
   const balBefore = await provider.getBalance(deployer.address);
-  console.log("=== OblivionPool v5.0 — BSC Testnet Deployment ===");
+  console.log("=== OblivionPool v7.0 — BSC Testnet Deployment ===");
   console.log("Deployer:", deployer.address, "| Balance:", ethers.formatEther(balBefore), "tBNB");
 
   const cl = new ethers.Contract(
@@ -60,7 +60,7 @@ async function main() {
   const libTx = lib.deploymentTransaction();
   await lib.waitForDeployment();
   const libAddr = await lib.getAddress();
-  console.log("OblivionClearingLib v6.0 deployed:", libAddr, "tx:", libTx.hash);
+  console.log("OblivionClearingLib v7.0 deployed:", libAddr, "tx:", libTx.hash);
 
   const poolArt = loadArtifact("OblivionPool.sol", "OblivionPool");
   // Link OblivionClearingLib placeholder in bytecode
@@ -72,15 +72,15 @@ async function main() {
     EXISTING_CWBNB,
     snappedOracle,
     3600n,
-    10n, // 0.10% Z-linear fee step
+    10n, // 0.10% Z-linear base fee step (+0..+30 bps dynamic VPIN LVR surge!)
     deployer.address,
     deployer.address
   );
   const deployTx = pool.deploymentTransaction();
-  console.log("OblivionPool v6.0 deploy tx:", deployTx.hash);
+  console.log("OblivionPool v7.0 deploy tx:", deployTx.hash);
   await pool.waitForDeployment();
   const poolAddr = await pool.getAddress();
-  console.log("OblivionPool v6.0 deployed:", poolAddr);
+  console.log("OblivionPool v7.0 deployed:", poolAddr);
 
   const txFeed = await pool.setPriceFeed(CHAINLINK_BNB_USD, 200n, 86400n);
   await txFeed.wait();
@@ -94,7 +94,7 @@ async function main() {
   const manifest = {
     network: "bscTestnet",
     chainId: 97,
-    version: "6.0.0",
+    version: "7.0.0",
     deployedAt: new Date().toISOString(),
     deployer: deployer.address,
     lpTreasury: deployer.address,
@@ -108,8 +108,8 @@ async function main() {
       chainlinkBnbUsd: CHAINLINK_BNB_USD,
     },
     deployTxs: {
-      oblivionClearingLibV6: libTx.hash,
-      oblivionPoolV6: deployTx.hash,
+      oblivionClearingLibV7: libTx.hash,
+      oblivionPoolV7: deployTx.hash,
       bindChainlinkFeed: txFeed.hash,
     },
     initialParams: {

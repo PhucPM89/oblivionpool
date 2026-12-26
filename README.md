@@ -1,44 +1,29 @@
-# OblivionPool v6.0 — Homomorphic VPIN (LVR Auto-Defense), O(5) Call-Auction Dark Pool, EIP-712 Meta-Orders & AI-Agent Spend-Cap Guard on BNB Chain
+# OblivionPool v7.0 — Confidential FHE Call-Auction Dark Pool & AI-Agent Guard
 
 > **Clear the dark pool. Govern AI agents. Reveal zero direction.**
-> *The world's first Zama FHEVM + OpenZeppelin ERC-7984 dark pool uniting Homomorphic Encrypted VPIN (Adverse-Selection / LVR Auto-Defense across batches), Shift-Left $O(5)$ Uniform Clearing-Price Discovery, Encrypted Avellaneda-Stoikov LP Inventory-Skew Tie-Breaking, EIP-712 Gasless Relayer Blind-Order Permits, and Prompt-Injection-Proof AI-Agent Spend Caps.*
 
-**Track:** Zama — Confidential Onchain Finance (`BNB Privacy Hackathon` · `142` submitted entries)
-**Live App:** [https://oblivionpool.vercel.app](https://oblivionpool.vercel.app)
-**Network:** BNB Smart Chain Testnet (Chain ID `97`, Zama `confidentialProtocolId() == 10001`)
+- **Track:** Zama — Confidential Onchain Finance (BNB Privacy Hackathon)
+- **Live App:** https://oblivionpool.vercel.app
+- **Repository:** https://github.com/PhucPM89/oblivionpool
 
----
+## Era-Defining Cryptographic Breakthroughs (v7.0)
+1. **Zero-Address-Graph Stealth-Committed Blind Orders (`setOrderStealthCommitment` + `claimOrderStealth`):**
+   - Breaks deposit → order → withdrawal BscScan linkability: relayers settle encrypted proceeds directly into a brand-new 0-nonce wallet's shielded vault (`keccak256(claimSecret, freshRecipient)`).
+   - **Live BSC Testnet Proof:** Armed (`0xec828360...`) & stealth-claimed by relayer into 0-nonce wallet `0x49a8D5945584548E17E441a2b9fDefC9ce316100` ([`0x54cefee9...0e2d`](https://testnet.bscscan.com/tx/0x54cefee998384d0c884d496ad2f8e1279c1fa406ae7a5b205f903b5db6af0e2d)).
+2. **Homomorphic VPIN Dynamic LVR Fee Escalator + Exposure Halving (`0 FHE.div`, `0-wei drift`):**
+   - Tracks consecutive toxic 1-sided batches in encrypted `euint32 _encryptedVpinRegime`, dynamically scaling fee from `10 bps` up to `40 bps` (+0..+30 bps LVR surge paid to Hidden LP) while halving LP exposure at VPIN ≥ 2; unused buffer auto-refunds to buyers with exact 0-wei conservation.
+3. **O(5) Homomorphic Uniform Clearing + Avellaneda-Stoikov LP Skew + 6-Bit Zama KMS Reveal:**
+   - Only 6 bits (`(clearingTick << 3) | heavyScaleQuart`) decrypt via Zama KMS `FHE.checkSignatures` ([`0x3708f66c...aa41`](https://testnet.bscscan.com/tx/0x3708f66c0ce9be5f6e0dee77f5e5ebbd07b5a4503b35b3fd533df9ea1f87aa41), `$470`, `alpha=4/4`, `456 B` KMS proof); order direction (`ebool`) stays hidden forever.
+4. **Encrypted AI-Agent Spend-Cap Delegation + EIP-712 Gasless Relayer Permit + Permissionless Chainlink Rollover:**
+   - Prompt-injected AI-agent over-cap order silently clamped to `0` ([`0x466b7864...6db0`](https://testnet.bscscan.com/tx/0x466b78646ed1c84cd8bb0c1a183e76a6d2fc4f093e1a05a59f7a72714d6c6db0)) with identical log/direction invariance; non-owner Chainlink rollover live ([`0x3ae4897d...c078`](https://testnet.bscscan.com/tx/0x3ae4897d7b1bba3fbb4a580a138a2a37fa99b93594b253121a9afe56d629c078)).
 
-## 1. Era-Defining First-Principles Breakthroughs (Why 0/142 Rivals Match OblivionPool v6.0)
-
-1. **Homomorphic Encrypted VPIN (Adverse-Selection / LVR Auto-Defense, `OblivionClearingLib.sol`):**
-   - Solves DeFi's deepest unsolved market-microstructure problem (**Loss-Versus-Rebalancing**): across consecutive batches, `updateEncryptedVpin()` homomorphically detects toxic order-flow imbalance (`2 * netQLots > totalQLots`, zero `FHE.div`!) and updates an encrypted 4-state regime `_encryptedVpinRegime ∈ {0..3}`.
-   - When ≥2 consecutive toxic batches hit, `computePackedClearingOutcome()` homomorphically halves Hidden LP's single-batch exposure (auto-triggering stronger anti-whale pro-rata dampening `alpha=2/4` or `1/4`) **without ever decrypting whether VPIN triggered or which direction flow moved!**
-2. **EIP-712 Gasless Relayer Blind-Order Permits (`permitBlindRelayer`):**
-   - Traders sign an off-chain EIP-712 `BlindOrderPermit` authorizing any relayer to submit a one-shot blind order via `submitBlindOrderFor` — breaking `msg.sender` wallet-timing correlation on-chain with replay & low-s malleability protection.
-3. **Shift-Left $O(5)$ Homomorphic Uniform Clearing Price + Avellaneda-Stoikov LP Skew + Anti-Whale Dampening:**
-   - Evaluates 5 discrete dollar ticks in constant ~13M HCU (< Zama's 20M HCU limit), biases ties via encrypted LP inventory skew, dampens whale attacks via zero-mul bit-shifts, and decrypts only **ONE 6-bit `euint8` handle** via Zama KMS `FHE.checkSignatures`.
-4. **Encrypted AI-Agent Spend-Cap Delegation (`setAgentEncryptedCap`) + Permissionless Chainlink Rollover:**
-   - Prompt-injected AI-agent over-cap orders silently clamp to `0` (0 revert-oracle leak; Buy === Sell `117` EVM logs); anyone can roll over batches live from Chainlink `BNB/USD`.
-
----
-
-## 2. Live BSC Testnet Deployment & Full Zama KMS Proof (Sourcify Verified)
-
-| Component / Live Proof Step | Address / Live TX Hash | Verification / Result |
+## Live BSC Testnet Contracts (Sourcify Verified)
+| Contract | Address | Verification |
 |---|---|---|
-| **OblivionPool v6.0** | `0x4E7cF108DF5F67F7F1941Ce4fCCBe2923116C286` | [Sourcify Verified](https://repo.sourcify.dev/97/0x4E7cF108DF5F67F7F1941Ce4fCCBe2923116C286) |
-| **OblivionClearingLib v6.0** | `0xA4d1149d3D28e02D2F76a5F41e5EAb3AC9C19FC1` | [Sourcify Exact Match](https://repo.sourcify.dev/97/0xA4d1149d3D28e02D2F76a5F41e5EAb3AC9C19FC1) |
-| **Deploy Pool v6.0 TX** | `0x1f7bcab74850fb2caf68ca8f851ad9241613149f1d335280d50dfab28b12e25a` | [BscScan Testnet](https://testnet.bscscan.com/tx/0x1f7bcab74850fb2caf68ca8f851ad9241613149f1d335280d50dfab28b12e25a) |
-| **Chainlink BNB/USD Feed Bind TX** | `0x903e071cfacba6607caab911356c97501e7f615dad230043028424622164a28f` | 5-Tick Grid `$460..$468` · `±2%` Auto-Refund |
-| **Live Zama KMS 6-Bit Settlement TX** | `0xc249633f1cba6469399cecbdf8e9c33d205d3f45cc9670fa6a18bef45ef6ecfe` | `456B` KMS proof · Tick 4 (`$466`) · `alpha=4/4` |
-| **AI-Agent Over-Cap Clamped-0 TX** | `0x16dda94be9b42d07218e8896944a86f39ed1c5e9efdbe18e4f1ead7b24069133` | Silently clamped to `0` · Buy === Sell `117` logs |
-| **Permissionless Non-Owner Rollover TX** | `0x3519464fa091a4c9b758450352f8573f773e3b6037c14a0d6b9f101b333ffc1d` | Opened next batch directly from Chainlink |
+| `OblivionPool v7.0` (`23,572 B`) | `0x8922CF3AC0032248cD57CE506A2c10AE7e6b9af7` | Sourcify Verified |
+| `OblivionClearingLib v7.0` | `0x554729dC2d70f29d243bdc2EE070FdE600c2042a` | Sourcify `exact_match` |
+| Official Zama `cUSDCMock` (ERC-7984) | `0xbD875FBC6048461f703691793049Da082CeF9e78` | Official Zama BSC Testnet |
+| `cWBNB` (ERC-7984) | `0xAbc71D1B29Bbe3f679b2e2b61Fb9EfA907137840` | Deployed & Verified |
 
----
-
-## 3. Reproducible Verification (`18/18` Real Zama FHEVM Tests PASS)
-
-```bash
-cd contracts && npm install && npx hardhat test
-```
+## Verification Suite
+- **20/20 Zama FHEVM Hardhat Tests PASS** (`npx hardhat test`).

@@ -617,7 +617,7 @@ describe("OblivionPool v4.0 — First-Principles Encrypted Call-Auction Dark Poo
 
     const domain = {
       name: "OblivionPool",
-      version: "6",
+      version: "7",
       chainId,
       verifyingContract: poolAddr,
     };
@@ -686,5 +686,99 @@ describe("OblivionPool v4.0 — First-Principles Encrypted Call-Auction Dark Poo
     const [, baseHandle] = await pool.getVaultBalances(whaleA.address);
     const baseAfter = await fhevm.userDecryptEuint(FhevmType.euint64, baseHandle, poolAddr, whaleA);
     expect(baseAfter).to.equal(12_000_000n); // 10.00 initial + 2.00 filled!
+  });
+
+  it("19. [v7.0 ERA-DEFINING FIRST] Zero-Address-Graph Stealth Claim Credits Fresh 0-Nonce Wallet & Rejects Wrong Secret/Recipient", async function () {
+    const { pool, poolAddr, owner, whaleA, whaleB, attacker } = await deployFixture();
+    // Whale A submits Buy 2.00 cWBNB @ $602
+    await submitOrder(pool, poolAddr, whaleA, true, 2_000_000n, 602_000_000n);
+    // Arm stealth commitment targeting `whaleB` (acting as a fresh unlinkable recipient wallet) with 32B secret
+    const claimSecret = ethers.hexlify(ethers.randomBytes(32));
+    const commitment = ethers.keccak256(ethers.solidityPacked(["bytes32", "address"], [claimSecret, whaleB.address]));
+    await pool.connect(whaleA).setOrderStealthCommitment(1, 0, commitment);
+
+    // Non-owner cannot overwrite stealth commitment
+    await expect(
+      pool.connect(attacker).setOrderStealthCommitment(1, 0, commitment)
+    ).to.be.revertedWithCustomError(pool, "NotOrderOwner");
+
+    const res = await settleWithKms(pool, owner, 1);
+    expect(res.heavyScaleQuart).to.equal(4);
+
+    // Attacker trying wrong secret or wrong recipient is REJECTED
+    await expect(
+      pool.connect(attacker).claimOrderStealth(1, 0, claimSecret, attacker.address)
+    ).to.be.revertedWithCustomError(pool, "InvalidStealthProof");
+    await expect(
+      pool.connect(attacker).claimOrderStealth(1, 0, ethers.ZeroHash, whaleB.address)
+    ).to.be.revertedWithCustomError(pool, "InvalidStealthProof");
+
+    const [qBeforeB, bBeforeB] = await pool.getVaultBalances(whaleB.address);
+    const baseBeforeB = await fhevm.userDecryptEuint(FhevmType.euint64, bBeforeB, poolAddr, whaleB);
+    const quoteBeforeB = await fhevm.userDecryptEuint(FhevmType.euint64, qBeforeB, poolAddr, whaleB);
+
+    // Relayer (`attacker`) executes stealth claim -> outputs credit directly into `whaleB`'s shielded vault!
+    await expect(pool.connect(attacker).claimOrderStealth(1, 0, claimSecret, whaleB.address))
+      .to.emit(pool, "OrderClaimed")
+      .withArgs(1n, 0n, whaleB.address);
+
+    // Replay blocked
+    await expect(
+      pool.connect(whaleA).claimOrder(1, 0)
+    ).to.be.revertedWithCustomError(pool, "OrderAlreadyClaimed");
+
+    const [qAfterB, bAfterB] = await pool.getVaultBalances(whaleB.address);
+    const baseAfterB = await fhevm.userDecryptEuint(FhevmType.euint64, bAfterB, poolAddr, whaleB);
+    const quoteAfterB = await fhevm.userDecryptEuint(FhevmType.euint64, qAfterB, poolAddr, whaleB);
+    expect(baseAfterB - baseBeforeB).to.equal(2_000_000n); // Exact 2.00 cWBNB credited to stealth recipient!
+    // Price improvement + unused +30 bps VPIN buffer refunded to stealth recipient!
+    expect(quoteAfterB > quoteBeforeB).to.equal(true);
+  });
+
+  it("20. [v7.0 ERA-DEFINING FIRST] Homomorphic VPIN Dynamic LVR Fee Escalator (+0 -> +20 bps) With 0-Wei Conservation & Auto Buffer Refund", async function () {
+    // Base fee = 10 bps (step=1). VPIN=0 in Batch 1 -> effFee=10 bps.
+    // After 2 toxic 1-sided batches, VPIN=2 in Batch 3 -> effFee=30 bps (+20 bps LVR surge paid to Hidden LP!).
+    const { pool, poolAddr, owner, lp, whaleA } = await deployFixture(ORACLE_PRICE, 4_000_000_000n, 6_000_000n);
+    const [lpQ0] = await pool.getLpInventoryHandles();
+    const lpQuoteStart = await fhevm.userDecryptEuint(FhevmType.euint64, lpQ0, poolAddr, lp);
+    const [wQ0] = await pool.getVaultBalances(whaleA.address);
+    const whaleQuoteStart = await fhevm.userDecryptEuint(FhevmType.euint64, wQ0, poolAddr, whaleA);
+
+    // Batch 1 (VPIN=0): Buy 1.0 cWBNB @ $600 -> effFee = 10 bps
+    await submitOrder(pool, poolAddr, whaleA, true, 1_000_000n, 600_000_000n);
+    await settleWithKms(pool, owner, 1);
+    const m1 = (await pool.getBatchMeta(1)).clearingPrice;
+    const exp1 = m1 + (m1 * 10n) / 10_000n;
+    await pool.connect(whaleA).claimOrder(1, 0);
+    const [lpQ1] = await pool.getLpInventoryHandles();
+    const lpQuoteAfter1 = await fhevm.userDecryptEuint(FhevmType.euint64, lpQ1, poolAddr, lp);
+    expect(lpQuoteAfter1 - lpQuoteStart).to.equal(exp1);
+
+    // Batch 2 (VPIN=1): Buy 1.0 cWBNB @ $600 -> effFee = 20 bps (10 base + 10 VPIN!)
+    await pool.connect(owner).openNextBatch(ORACLE_PRICE, 3600);
+    await submitOrder(pool, poolAddr, whaleA, true, 1_000_000n, 600_000_000n);
+    await settleWithKms(pool, owner, 2);
+    const m2 = (await pool.getBatchMeta(2)).clearingPrice;
+    const exp2 = m2 + (m2 * 20n) / 10_000n;
+    await pool.connect(whaleA).claimOrder(2, 0);
+    const [lpQ2] = await pool.getLpInventoryHandles();
+    const lpQuoteAfter2 = await fhevm.userDecryptEuint(FhevmType.euint64, lpQ2, poolAddr, lp);
+    expect(lpQuoteAfter2 - lpQuoteAfter1).to.equal(exp2);
+
+    // Batch 3 (VPIN=2 -> Toxic LVR surge): Buy 1.0 cWBNB @ $600 -> effFee = 30 bps (10 base + 20 VPIN!)
+    await pool.connect(owner).openNextBatch(ORACLE_PRICE, 3600);
+    await submitOrder(pool, poolAddr, whaleA, true, 1_000_000n, 600_000_000n);
+    await settleWithKms(pool, owner, 3);
+    const m3 = (await pool.getBatchMeta(3)).clearingPrice;
+    const exp3 = m3 + (m3 * 30n) / 10_000n;
+    await pool.connect(whaleA).claimOrder(3, 0);
+    const [lpQ3] = await pool.getLpInventoryHandles();
+    const lpQuoteAfter3 = await fhevm.userDecryptEuint(FhevmType.euint64, lpQ3, poolAddr, lp);
+    expect(lpQuoteAfter3 - lpQuoteAfter2).to.equal(exp3);
+
+    // 0-Wei Conservation Check on Whale A's Quote Vault: spent EXACTLY exp1 + exp2 + exp3!
+    const [wQ3] = await pool.getVaultBalances(whaleA.address);
+    const whaleQuoteAfter3 = await fhevm.userDecryptEuint(FhevmType.euint64, wQ3, poolAddr, whaleA);
+    expect(whaleQuoteStart - whaleQuoteAfter3).to.equal(exp1 + exp2 + exp3);
   });
 });

@@ -249,8 +249,24 @@ async function main() {
     )
   ).hash;
 
-  // 12. Traders claim encrypted settlement outputs (including clamped-0 agent order)
-  txs.claimOrderA = (await waitTx(pool.claimOrder(1, 0), "Trader A claimOrder(1, 0)")).hash;
+  // 12. v7.0 Zero-Address-Graph Stealth Claim (Order #0 -> brand-new 0-nonce fresh wallet!) + Standard Claims
+  const freshStealthRecipient = ethers.Wallet.createRandom().address;
+  const stealthSecret = ethers.hexlify(ethers.randomBytes(32));
+  const stealthCommitment = ethers.keccak256(
+    ethers.solidityPacked(["bytes32", "address"], [stealthSecret, freshStealthRecipient])
+  );
+  txs.armStealthClaimA = (
+    await waitTx(
+      pool.setOrderStealthCommitment(1, 0, stealthCommitment),
+      `v7.0 setOrderStealthCommitment(1, 0) -> fresh 0-nonce wallet ${freshStealthRecipient.slice(0, 10)}...`
+    )
+  ).hash;
+  txs.claimOrderAStealth = (
+    await waitTx(
+      pool.connect(traderB).claimOrderStealth(1, 0, stealthSecret, freshStealthRecipient),
+      `v7.0 claimOrderStealth(1, 0) relayed by Trader B -> credited into 0-nonce ${freshStealthRecipient.slice(0, 10)}...`
+    )
+  ).hash;
   txs.claimOrderB = (await waitTx(pool.connect(traderB).claimOrder(1, 1), "Trader B claimOrder(1, 1)")).hash;
   txs.claimOrderAgentClamped = (await waitTx(pool.claimOrder(1, 2), "Treasury claimOrder(1, 2) [Clamped-0 Agent Order]")).hash;
 
@@ -266,6 +282,8 @@ async function main() {
     executedAt: new Date().toISOString(),
     traderA: deployer.address,
     traderB: traderB.address,
+    stealthRecipient0Nonce: freshStealthRecipient,
+    stealthCommitment,
     batchId: 1,
     oraclePrice: batchOracle.toString(),
     clearingTick,

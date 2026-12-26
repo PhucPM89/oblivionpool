@@ -78,7 +78,8 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         ebool isBuy;
         euint64 lotCount;       // Quantized effective lots (effBase = lotCount * 4_000)
         euint64 limitPrice;     // Encrypted limit price (6 decimals)
-        euint64 lockedQuote;    // Exact quote + fee locked if Buy (0 if Sell)
+        euint64 lockedQuote;    // Exact quote + max VPIN fee locked if Buy (0 if Sell)
+        bytes32 claimCommitment; // v7.0 Zero-Address-Graph Stealth Claim hash: keccak256(secret, freshRecipient)
         bool claimed;
     }
 
@@ -102,6 +103,7 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         euint32[NUM_TICKS] tickSellLots;
         // Final settlement encrypted state (direction stays 100% hidden!)
         ebool winningBuyDom;
+        euint64 vpinFeeStep;         // v7.0 Encrypted VPIN LVR fee escalation (+0..+30 bps in 10 bps steps)
         euint64 settledMatchedBase;
         euint64 settledNetBaseImbalance;
         euint64 settledTotalFeeQuote;
@@ -174,7 +176,8 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         uint8 heavyScaleQuart
     );
     event BatchEmergencyRefunded(uint256 indexed batchId, address indexed caller);
-    event OrderClaimed(uint256 indexed batchId, uint256 indexed orderIndex, address indexed trader);
+    event OrderClaimed(uint256 indexed batchId, uint256 indexed orderIndex, address indexed recipient);
+    event StealthClaimArmed(uint256 indexed batchId, uint256 indexed orderIndex, bytes32 claimCommitment);
     event AuditorGranted(address indexed subject, address indexed auditor);
     event OrderAuditGranted(uint256 indexed batchId, uint256 indexed orderIndex, address indexed auditor);
     event BatchAuditGranted(uint256 indexed batchId, address indexed auditor);
@@ -207,6 +210,7 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     error BatchHasActiveOrders();
     error UnauthorizedAgent();
     error UnauthorizedRollover();
+    error InvalidStealthProof();
 
     modifier onlyLpTreasury() {
         _checkLpTreasury();
@@ -448,7 +452,7 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
             abi.encode(
                 keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
                 keccak256("OblivionPool"),
-                keccak256("6"),
+                keccak256("7"),
                 block.chainid,
                 address(this)
             )
@@ -502,7 +506,8 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
             maxBuyerTickDollars = FHE.select(eligK, FHE.asEuint64(b.tickDollars[k]), maxBuyerTickDollars);
         }
 
-        uint64 buyerLockCoeff = BASE_LOT + 4 * (b.feeBpsSnapshot / FEE_BPS_STEP);
+        // v7.0 Reserve max +30 bps encrypted VPIN LVR surge buffer (unused portion auto-refunds with 0-wei drift!)
+        uint64 buyerLockCoeff = BASE_LOT + 4 * (b.feeBpsSnapshot / FEE_BPS_STEP + 3);
         euint64 buyerLockQuote = FHE.mul(FHE.mul(safeLots, maxBuyerTickDollars), buyerLockCoeff);
 
         euint64 curQuote = _orZero(_vaultQuote[account]);
@@ -654,7 +659,12 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
             euint64 netBase = FHE.mul(netQLots, LOT_QUARTER_BASE);
             euint64 netQuote = FHE.mul(netBase, mStar);
             euint64 totalQLots = FHE.add(buyQLots, sellQLots);
-            euint64 totalFee = FHE.mul(totalQLots, mStar * (b.feeBpsSnapshot / FEE_BPS_STEP));
+            // v7.0 Homomorphic VPIN Dynamic LVR Fee Escalator (+0..+30 bps in 10 bps steps, 0 FHE.div, 0 wei drift!)
+            euint64 vpinStep = FHE.asEuint64(_encryptedVpinRegime);
+            b.vpinFeeStep = vpinStep;
+            FHE.allowThis(vpinStep);
+            euint64 effFeeStep = FHE.add(FHE.asEuint64(b.feeBpsSnapshot / FEE_BPS_STEP), vpinStep);
+            euint64 totalFee = FHE.mul(FHE.mul(totalQLots, mStar), effFeeStep);
 
             b.settledMatchedBase = FHE.mul(matchedQLots, LOT_QUARTER_BASE);
             b.settledNetBaseImbalance = netBase;
@@ -699,66 +709,98 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         emit BatchEmergencyRefunded(batchId, msg.sender);
     }
 
-    function claimOrder(uint256 batchId, uint256 orderIndex) external nonReentrant {
-        Batch storage b = _batches[batchId];
-        if (b.state != BatchState.Settled && b.state != BatchState.Refunded) revert BatchNotFinalized();
+    /**
+     * @notice v7.0 Zero-Address-Graph Stealth Claim Arming:
+     *         Trader binds `claimCommitment = keccak256(abi.encodePacked(claimSecret, freshRecipient))`
+     *         so ANY fresh 0-nonce wallet (or relayer) can settle outputs directly into `freshRecipient`'s
+     *         shielded vault without linking deposit/order EOA to withdrawal EOA on BscScan!
+     */
+    function setOrderStealthCommitment(uint256 batchId, uint256 orderIndex, bytes32 claimCommitment) external {
         EncryptedOrder storage ord = _orders[batchId][orderIndex];
         if (ord.trader != msg.sender) revert NotOrderOwner();
         if (ord.claimed) revert OrderAlreadyClaimed();
+        ord.claimCommitment = claimCommitment;
+        emit StealthClaimArmed(batchId, orderIndex, claimCommitment);
+    }
+
+    function claimOrder(uint256 batchId, uint256 orderIndex) external nonReentrant {
+        EncryptedOrder storage ord = _orders[batchId][orderIndex];
+        if (ord.trader != msg.sender) revert NotOrderOwner();
+        _executeClaim(batchId, orderIndex, msg.sender);
+    }
+
+    function claimOrderStealth(
+        uint256 batchId,
+        uint256 orderIndex,
+        bytes32 claimSecret,
+        address freshRecipient
+    ) external nonReentrant {
+        if (freshRecipient == address(0)) revert ZeroAddress();
+        EncryptedOrder storage ord = _orders[batchId][orderIndex];
+        if (
+            ord.claimCommitment == bytes32(0) ||
+            keccak256(abi.encodePacked(claimSecret, freshRecipient)) != ord.claimCommitment
+        ) {
+            revert InvalidStealthProof();
+        }
+        _executeClaim(batchId, orderIndex, freshRecipient);
+    }
+
+    function _executeClaim(uint256 batchId, uint256 orderIndex, address recipient) internal {
+        Batch storage b = _batches[batchId];
+        if (b.state != BatchState.Settled && b.state != BatchState.Refunded) revert BatchNotFinalized();
+        EncryptedOrder storage ord = _orders[batchId][orderIndex];
+        if (ord.claimed) revert OrderAlreadyClaimed();
         ord.claimed = true;
 
-        euint64 zero = FHE.asEuint64(0);
-        euint64 curQuote = _orZero(_vaultQuote[msg.sender]);
-        euint64 curBase = _orZero(_vaultBase[msg.sender]);
-        euint64 origBase = FHE.mul(ord.lotCount, BASE_LOT);
+        (euint64 deltaQuote, euint64 deltaBase) = _computeClaimDeltas(b, ord);
 
+        euint64 curQuote = FHE.add(_orZero(_vaultQuote[recipient]), deltaQuote);
+        euint64 curBase = FHE.add(_orZero(_vaultBase[recipient]), deltaBase);
+        _vaultQuote[recipient] = curQuote;
+        _vaultBase[recipient] = curBase;
+        FHE.allowThis(curQuote);
+        FHE.allowThis(curBase);
+        FHE.allow(curQuote, recipient);
+        FHE.allow(curBase, recipient);
+
+        emit OrderClaimed(batchId, orderIndex, recipient);
+    }
+
+    function _computeClaimDeltas(Batch storage b, EncryptedOrder storage ord)
+        internal
+        returns (euint64 deltaQuote, euint64 deltaBase)
+    {
+        euint64 zero = FHE.asEuint64(0);
+        euint64 origBase = FHE.mul(ord.lotCount, BASE_LOT);
         if (b.state == BatchState.Settled) {
             uint64 cPrice = b.clearingPrice;
             uint64 mStar = b.tickDollars[b.clearingTick];
-            uint64 alpha = b.heavyScaleQuart;
 
-            // Eligible at winning clearing price?
             ebool elig = FHE.select(
                 ord.isBuy,
                 FHE.ge(ord.limitPrice, cPrice),
                 FHE.le(ord.limitPrice, cPrice)
             );
-            // Was this order on the heavy side (scaled by alpha) or light side (100% = 4 quarters)?
-            ebool onHeavy = FHE.eq(ord.isBuy, b.winningBuyDom);
             euint64 filledQLots = FHE.select(
                 elig,
-                FHE.select(onHeavy, FHE.mul(ord.lotCount, alpha), FHE.mul(ord.lotCount, 4)),
+                FHE.select(FHE.eq(ord.isBuy, b.winningBuyDom), FHE.mul(ord.lotCount, uint64(b.heavyScaleQuart)), FHE.mul(ord.lotCount, 4)),
                 zero
             );
 
             euint64 filledBase = FHE.mul(filledQLots, LOT_QUARTER_BASE);
             euint64 filledQuote = FHE.mul(filledBase, mStar);
-            euint64 filledFee = FHE.mul(filledQLots, mStar * (b.feeBpsSnapshot / FEE_BPS_STEP));
+            // v7.0 Exact Homomorphic VPIN Fee (unused +30 bps VPIN surge buffer auto-refunds to buyer!)
+            euint64 effFeeStep = FHE.add(FHE.asEuint64(b.feeBpsSnapshot / FEE_BPS_STEP), _orZero(b.vpinFeeStep));
+            euint64 filledFee = FHE.mul(FHE.mul(filledQLots, mStar), effFeeStep);
 
-            // Buyer receives filledBase + automatic price-improvement & unfilled quote refund!
-            euint64 buyerSpend = FHE.add(filledQuote, filledFee);
-            euint64 buyerQuoteRefund = FHE.sub(ord.lockedQuote, FHE.select(ord.isBuy, buyerSpend, zero));
-
-            // Seller receives (filledQuote - filledFee) + unfilled base refund!
-            euint64 sellerQuoteProceeds = FHE.sub(filledQuote, filledFee);
-            euint64 sellerBaseRefund = FHE.sub(origBase, filledBase);
-
-            curBase = FHE.add(curBase, FHE.select(ord.isBuy, filledBase, sellerBaseRefund));
-            curQuote = FHE.add(curQuote, FHE.select(ord.isBuy, buyerQuoteRefund, sellerQuoteProceeds));
+            euint64 buyerQuoteRefund = FHE.sub(ord.lockedQuote, FHE.select(ord.isBuy, FHE.add(filledQuote, filledFee), zero));
+            deltaBase = FHE.select(ord.isBuy, filledBase, FHE.sub(origBase, filledBase));
+            deltaQuote = FHE.select(ord.isBuy, buyerQuoteRefund, FHE.sub(filledQuote, filledFee));
         } else {
-            // Full 100% refund of locked collateral
-            curQuote = FHE.add(curQuote, ord.lockedQuote);
-            curBase = FHE.add(curBase, FHE.select(ord.isBuy, zero, origBase));
+            deltaQuote = ord.lockedQuote;
+            deltaBase = FHE.select(ord.isBuy, zero, origBase);
         }
-
-        _vaultQuote[msg.sender] = curQuote;
-        _vaultBase[msg.sender] = curBase;
-        FHE.allowThis(curQuote);
-        FHE.allowThis(curBase);
-        FHE.allow(curQuote, msg.sender);
-        FHE.allow(curBase, msg.sender);
-
-        emit OrderClaimed(batchId, orderIndex, msg.sender);
     }
 
     // -------------------------------------------------------------------------
