@@ -55,8 +55,18 @@ async function main() {
   const snappedOracle = (rawScaled / 1_000_000n) * 1_000_000n;
   console.log("Live Chainlink BNB/USD:", rawScaled.toString(), "-> Snapped dollar grid:", snappedOracle.toString());
 
+  const libArt = loadArtifact("OblivionClearingLib.sol", "OblivionClearingLib");
+  const lib = await new ethers.ContractFactory(libArt.abi, libArt.bytecode, deployer).deploy();
+  const libTx = lib.deploymentTransaction();
+  await lib.waitForDeployment();
+  const libAddr = await lib.getAddress();
+  console.log("OblivionClearingLib v6.0 deployed:", libAddr, "tx:", libTx.hash);
+
   const poolArt = loadArtifact("OblivionPool.sol", "OblivionPool");
-  const PoolFactory = new ethers.ContractFactory(poolArt.abi, poolArt.bytecode, deployer);
+  // Link OblivionClearingLib placeholder in bytecode
+  const cleanLib = libAddr.toLowerCase().replace(/^0x/, "");
+  const linkedBytecode = poolArt.bytecode.replace(/__\$[0-9a-fA-F]{34}\$__/g, cleanLib);
+  const PoolFactory = new ethers.ContractFactory(poolArt.abi, linkedBytecode, deployer);
   const pool = await PoolFactory.deploy(
     ZAMA_BSC_TESTNET.cUsdcMock,
     EXISTING_CWBNB,
@@ -67,10 +77,10 @@ async function main() {
     deployer.address
   );
   const deployTx = pool.deploymentTransaction();
-  console.log("OblivionPool v5.0 deploy tx:", deployTx.hash);
+  console.log("OblivionPool v6.0 deploy tx:", deployTx.hash);
   await pool.waitForDeployment();
   const poolAddr = await pool.getAddress();
-  console.log("OblivionPool v5.0 deployed:", poolAddr);
+  console.log("OblivionPool v6.0 deployed:", poolAddr);
 
   const txFeed = await pool.setPriceFeed(CHAINLINK_BNB_USD, 200n, 86400n);
   await txFeed.wait();
@@ -84,7 +94,7 @@ async function main() {
   const manifest = {
     network: "bscTestnet",
     chainId: 97,
-    version: "5.0.0",
+    version: "6.0.0",
     deployedAt: new Date().toISOString(),
     deployer: deployer.address,
     lpTreasury: deployer.address,
@@ -93,11 +103,13 @@ async function main() {
       usdcMock: ZAMA_BSC_TESTNET.usdcMock,
       cQuote_cUSDCMock: ZAMA_BSC_TESTNET.cUsdcMock,
       cBase_cWBNB: EXISTING_CWBNB,
+      oblivionClearingLib: libAddr,
       oblivionPool: poolAddr,
       chainlinkBnbUsd: CHAINLINK_BNB_USD,
     },
     deployTxs: {
-      oblivionPoolV5: deployTx.hash,
+      oblivionClearingLibV6: libTx.hash,
+      oblivionPoolV6: deployTx.hash,
       bindChainlinkFeed: txFeed.hash,
     },
     initialParams: {

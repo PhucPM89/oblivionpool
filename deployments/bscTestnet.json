@@ -1,8 +1,8 @@
 {
   "network": "bscTestnet",
   "chainId": 97,
-  "version": "5.0.0",
-  "deployedAt": "2026-12-26T09:56:01.896Z",
+  "version": "6.0.0",
+  "deployedAt": "2026-12-26T10:34:33.100Z",
   "deployer": "0xC98302d93a5F851bC31aFC75877432774B9938fF",
   "lpTreasury": "0xC98302d93a5F851bC31aFC75877432774B9938fF",
   "zamaProtocol": {
@@ -24,68 +24,26 @@
     "usdcMock": "0xF468c93b4F9c5Fc72698d0674B7C5c61ceD124DC",
     "cQuote_cUSDCMock": "0xbD875FBC6048461f703691793049Da082CeF9e78",
     "cBase_cWBNB": "0xAbc71D1B29Bbe3f679b2e2b61Fb9EfA907137840",
-    "oblivionPool": "0x11A555230fe2B857b029EfEE2d3FD956E4c4311A",
+    "oblivionClearingLib": "0xA4d1149d3D28e02D2F76a5F41e5EAb3AC9C19FC1",
+    "oblivionPool": "0x4E7cF108DF5F67F7F1941Ce4fCCBe2923116C286",
     "chainlinkBnbUsd": "0x2514895c72f50D8bd4B4F9b1110F0D6bD2c97526"
   },
   "deployTxs": {
-    "oblivionPoolV5": "0x9ca461086ef62727b29c824b8b0dfdec5d0f76cb1a802c5934c5387b3be6f8b8",
-    "bindChainlinkFeed": "0x1ba457e6d9a6d9512287405d99c9b66eac675c037e8f4d6aae08b11d87e33bd2"
+    "oblivionClearingLibV6": "0xc59db7dfb611c80e3697510cb8d5dc6dbab4b131949430deeb066fe96e95f047",
+    "oblivionPoolV6": "0x1f7bcab74850fb2caf68ca8f851ad9241613149f1d335280d50dfab28b12e25a",
+    "bindChainlinkFeed": "0x903e071cfacba6607caab911356c97501e7f615dad230043028424622164a28f"
   },
   "initialParams": {
-    "oraclePrice": "462000000",
+    "oraclePrice": "464000000",
     "tickPrices": [
-      "458000000",
       "460000000",
       "462000000",
       "464000000",
-      "466000000"
+      "466000000",
+      "468000000"
     ],
     "feeBps": "10",
     "batchDurationSeconds": "3600",
     "confidentialProtocolId": "10001"
-  },
-  "liveE2E": {
-    "executedAt": "2026-12-26T10:02:53.966Z",
-    "traderA": "0xC98302d93a5F851bC31aFC75877432774B9938fF",
-    "traderB": "0xD3aB7b26A1F6cE31cd0480Ac98F2f9958659D15C",
-    "batchId": 1,
-    "oraclePrice": "462000000",
-    "clearingTick": 4,
-    "clearingPrice": "466000000",
-    "heavyScaleQuart": 4,
-    "orderA": "ENCRYPTED BUY 10.00 cWBNB (limit <= $466.00)",
-    "orderB": "ENCRYPTED SELL 9.00 cWBNB (limit >= $458.00)",
-    "agentAttackOrder": "PROMPT-INJECTED AI AGENT BUY 10.00 cWBNB (> 1,000 cUSDC encrypted cap) -> SILENTLY CLAMPED TO 0",
-    "gasInvariance": {
-      "buyGas": "2506464",
-      "sellGas": "2524452",
-      "agentClampedGas": "2852971",
-      "buyLogCount": 117,
-      "sellLogCount": 117,
-      "agentClampedLogCount": 135
-    },
-    "outcomeHandle": "0x0c9596d8631d44727519c5e72843fe2d5e9d43f19cff00000000000000610200",
-    "kmsDecryptedPackedOutcome": 36,
-    "kmsProofBytes": 456,
-    "txs": {
-      "fundTraderB": "0x2b1682083ec5fa3d74051d4b1b67d71440a9319275309c21109b121d1199ee99",
-      "mintUsdcA": "0x489707c73bbc46a1c1e03f33d837f3529e78d215086371a9b28b2bf55e975e30",
-      "wrapCusdcA": "0xd940a21191332c0301614d4eca81cac936a2a86e3b8081763d041f6b01d88f20",
-      "wrapCusdcB": "0x0005b95ab7d3736caf2bc5ce446f258ae9a1b096835e3cae1a2256f1eb947a58",
-      "lpAddQuote": "0x351b7dac8401e191610bfbf6e5f0a5368f776f373817b8761d833db13eb9dd7f",
-      "lpAddBase": "0x404eb5b14449a0d795ee1ee84b9488204c004faab0d72ed3650faefc1cfc9a21",
-      "depositQuoteA": "0x4593c17cf73ed533733ba71728ffe3c5a48e066826679b879a1e8831b6cb6403",
-      "depositBaseB": "0x9339ac4e0829038f66cae5ee3e4bb52436af80b773ce73a86684a158b14026d8",
-      "setAgentCap": "0x5f8d4717f3040e122bcbc6d73cda2d482ac12f8a704e643c34f6a91e31d881f7",
-      "submitBlindOrderA": "0x83d6d46cc621b8ba02e5dfad115a573441e3e936ad29eb95ee87723c3c7e2068",
-      "submitBlindOrderB": "0x0b15e5b8da68ba319525a510d6debecc7d1b5b2ca8d7a9cdd407b6d34972cda0",
-      "submitAgentOverCapClamped": "0x16dda94be9b42d07218e8896944a86f39ed1c5e9efdbe18e4f1ead7b24069133",
-      "requestBatchSettlement": "0x01d583e7ad1cf2209bbbabaf842bb8917028b4d0e06885dea73b8edc62743cd2",
-      "finalizeBatchSettlement": "0xc249633f1cba6469399cecbdf8e9c33d205d3f45cc9670fa6a18bef45ef6ecfe",
-      "claimOrderA": "0x4db0585eebfd8441c91ff776c0e13f1b4a5d37778494301fb0d8e4d153b417c2",
-      "claimOrderB": "0xd6c8d2828a873fa76362844224b9123cce0c167f8e2f8e272a4fcc598679a9cd",
-      "claimOrderAgentClamped": "0x3dfe05eb4eaa1814cb0814ed1bbbc3d7ba529e2ae319a5d959bbe6567a7db948",
-      "openBatch2Permissionless": "0x3519464fa091a4c9b758450352f8573f773e3b6037c14a0d6b9f101b333ffc1d"
-    }
   }
 }

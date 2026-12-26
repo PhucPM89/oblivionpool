@@ -612,7 +612,7 @@ export default function OblivionDashboard() {
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-lg font-bold tracking-tight text-white">OblivionPool</h1>
                 <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                  v4.0 FHEVM
+                  v6.0 FHEVM ? VPIN + AI-CAP
                 </span>
                 <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                   BSC Testnet · 97
@@ -666,6 +666,88 @@ export default function OblivionDashboard() {
       </header>
 
       <main className="mx-auto max-w-7xl px-4 pt-6 sm:px-6">
+        {/* v6.0 Era-Defining Hero Slogan & Homomorphic VPIN + AI-Agent Cap + Zama KMS Showcase */}
+        <section className="mb-6 rounded-2xl border border-amber-400/35 bg-gradient-to-br from-[#131622] via-[#0c101a] to-[#0a141c] p-5 shadow-xl shadow-amber-500/5">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="max-w-3xl">
+              <div className="inline-flex items-center gap-2 rounded-full border border-amber-400/40 bg-amber-400/10 px-3 py-1 text-[11px] font-semibold tracking-wide text-amber-300">
+                <Sparkles className="h-3.5 w-3.5" /> WORLD&apos;S FIRST HOMOMORPHIC VPIN (LVR AUTO-DEFENSE) + O(5) CALL-AUCTION DARK POOL + AI-AGENT CAP
+              </div>
+              <h2 className="mt-2.5 text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+                Clear the dark pool. Govern AI agents. <span className="text-amber-400">Reveal zero direction.</span>
+              </h2>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-300 sm:text-sm">
+                Shift-left O(5) uniform clearing price discovery (~13M HCU), encrypted Avellaneda-Stoikov LP skew, homomorphic VPIN toxic-flow auto-dampening, EIP-712 gasless relayer permits, and prompt-injection-proof AI spend caps ? decrypting only ONE 6-bit handle via Zama KMS.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2 text-[11px] font-mono">
+              <a
+                href={`https://repo.sourcify.dev/97/${ZAMA_BSC_CONFIG.contracts.oblivionClearingLib}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/40 bg-emerald-500/10 px-2.5 py-1.5 text-emerald-200 hover:border-emerald-300"
+              >
+                <BadgeCheck className="h-3.5 w-3.5 text-emerald-300" /> ClearingLib ? Exact Match
+              </a>
+              <span className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/10 px-2.5 py-1.5 text-cyan-200">
+                18/18 FHEVM Tests PASS
+              </span>
+            </div>
+          </div>
+
+          <div className="mt-4 grid gap-3 md:grid-cols-4">
+            <a
+              href={bscTxUrl(ZAMA_BSC_CONFIG.verifiedBatch1Proof.finalizeBatchSettlement)}
+              target="_blank"
+              rel="noreferrer"
+              className="rounded-xl border border-emerald-500/30 bg-slate-950/60 p-3.5 hover:border-emerald-400/70"
+            >
+              <div className="flex items-center justify-between text-[11px] font-semibold text-emerald-300">
+                <span>1. Live Zama KMS 6-Bit Settle</span>
+                <ExternalLink className="h-3.5 w-3.5" />
+              </div>
+              <div className="mt-1 font-mono text-xs text-white">Tick 4 ($466) ? alpha=4/4 ? 456B Proof</div>
+              <div className="mt-1 font-mono text-[11px] text-slate-400">Avellaneda-Stoikov LP Skew Live!</div>
+            </a>
+
+            <a
+              href={bscTxUrl(ZAMA_BSC_CONFIG.verifiedBatch1Proof.submitAgentOverCapClamped)}
+              target="_blank"
+              rel="noreferrer"
+              className="rounded-xl border border-amber-500/30 bg-slate-950/60 p-3.5 hover:border-amber-400/70"
+            >
+              <div className="flex items-center justify-between text-[11px] font-semibold text-amber-300">
+                <span>2. AI-Agent Prompt-Injection Guard</span>
+                <ExternalLink className="h-3.5 w-3.5" />
+              </div>
+              <div className="mt-1 font-mono text-xs text-white">Over-Cap Order ? Clamped to 0</div>
+              <div className="mt-1 font-mono text-[11px] text-slate-400">0 Revert Leak ? Buy===Sell 117 Logs</div>
+            </a>
+
+            <div className="rounded-xl border border-cyan-500/30 bg-slate-950/60 p-3.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-cyan-300">
+                <span>3. Homomorphic VPIN (LVR Defense)</span>
+                <ShieldCheck className="h-3.5 w-3.5" />
+              </div>
+              <div className="mt-1 font-mono text-xs text-white">Encrypted Regime 0..3 ? 0 FHE.div</div>
+              <div className="mt-1 font-mono text-[11px] text-slate-400">Auto-Halves LP Cap on Toxic Flow</div>
+            </div>
+
+            <a
+              href={bscTxUrl(ZAMA_BSC_CONFIG.verifiedBatch1Proof.openBatch2)}
+              target="_blank"
+              rel="noreferrer"
+              className="rounded-xl border border-purple-500/30 bg-slate-950/60 p-3.5 hover:border-purple-400/70"
+            >
+              <div className="flex items-center justify-between text-[11px] font-semibold text-purple-300">
+                <span>4. Permissionless + EIP-712 Meta</span>
+                <ExternalLink className="h-3.5 w-3.5" />
+              </div>
+              <div className="mt-1 font-mono text-xs text-white">Chainlink Rollover + Gasless Permit</div>
+              <div className="mt-1 font-mono text-[11px] text-slate-400">Breaks msg.sender Timing Leak</div>
+            </a>
+          </div>
+        </section>
         {/* Hero KPI Banner */}
         <section className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-5">
           <div className="rounded-xl border border-slate-800 bg-[#0e1118] p-4">

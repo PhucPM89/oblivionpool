@@ -33,7 +33,13 @@ describe("OblivionPool v4.0 — First-Principles Encrypted Call-Auction Dark Poo
     );
     await cWBNB.waitForDeployment();
 
-    const PoolFactory = await ethers.getContractFactory("OblivionPool");
+    const ClearingLib = await ethers.getContractFactory("OblivionClearingLib");
+    const clearingLib = await ClearingLib.deploy();
+    await clearingLib.waitForDeployment();
+
+    const PoolFactory = await ethers.getContractFactory("OblivionPool", {
+      libraries: { OblivionClearingLib: await clearingLib.getAddress() },
+    });
     const pool = await PoolFactory.deploy(
       await cUSDC.getAddress(),
       await cWBNB.getAddress(),
@@ -568,5 +574,117 @@ describe("OblivionPool v4.0 — First-Principles Encrypted Call-Auction Dark Poo
     await expect(pool.connect(attacker).openNextBatch(0n, 10n)).to.be.revertedWithCustomError(pool, "InvalidDuration");
     await pool.connect(attacker).openNextBatch(0n, 3600n);
     expect(await pool.currentBatchId()).to.equal(2n);
+  });
+
+  it("17. [v6.0 ERA-DEFINING FIRST] Homomorphic Encrypted VPIN (LVR Auto-Defense) Automatically Halves LP Exposure After 2 Consecutive Toxic Batches Without Leaking Toxicity", async function () {
+    // Seed LP with 6.00 cWBNB & $4,000 cUSDC.
+    // Batch 1 (Toxic 100% 1-sided Buy 1.0 cWBNB): VPIN 0 -> 1, fills 100% (alpha=4). LP base left = 5.0 cWBNB.
+    // Batch 2 (Toxic 100% 1-sided Buy 1.0 cWBNB): VPIN 1 -> 2 (HIGH TOXICITY ARMED!), fills 100% (alpha=4). LP base left = 4.0 cWBNB.
+    // Batch 3 (Whale attempts 3.0 cWBNB 1-sided Buy): Normally <= 4.0 LP base would fill 100% (alpha=4),
+    //   BUT Homomorphic VPIN >= 2 halves effective LP exposure to 2.0 cWBNB -> AUTO-DAMPENS whale to 50% (alpha=2 = 1.5 cWBNB)!!
+    const { pool, poolAddr, owner, lp, whaleA } = await deployFixture(ORACLE_PRICE, 4_000_000_000n, 6_000_000n);
+
+    // Batch 1: Toxic 1-sided Buy 1.0 cWBNB -> VPIN becomes 1
+    await submitOrder(pool, poolAddr, whaleA, true, 1_000_000n, 604_000_000n);
+    const r1 = await settleWithKms(pool, owner, 1);
+    expect(r1.heavyScaleQuart).to.equal(4);
+    const vpin1 = await fhevm.userDecryptEuint(FhevmType.euint32, await pool.getLpVpinRegimeHandle(), poolAddr, lp);
+    expect(vpin1).to.equal(1n);
+
+    // Batch 2: Toxic 1-sided Buy 1.0 cWBNB -> VPIN becomes 2 (HIGH TOXICITY ARMED!)
+    await pool.connect(owner).openNextBatch(ORACLE_PRICE, 3600);
+    await submitOrder(pool, poolAddr, whaleA, true, 1_000_000n, 604_000_000n);
+    const r2 = await settleWithKms(pool, owner, 2);
+    expect(r2.heavyScaleQuart).to.equal(4);
+    const vpin2 = await fhevm.userDecryptEuint(FhevmType.euint32, await pool.getLpVpinRegimeHandle(), poolAddr, lp);
+    expect(vpin2).to.equal(2n);
+
+    // Batch 3: 3.0 cWBNB 1-sided Buy vs 4.0 cWBNB remaining LP base -> VPIN HALVES LP cap to 2.0 -> AUTO-DAMPENED TO alpha=2 (50%)!
+    await pool.connect(owner).openNextBatch(ORACLE_PRICE, 3600);
+    await submitOrder(pool, poolAddr, whaleA, true, 3_000_000n, 604_000_000n);
+    const r3 = await settleWithKms(pool, owner, 3);
+    expect(r3.heavyScaleQuart).to.equal(2);
+    const vpin3 = await fhevm.userDecryptEuint(FhevmType.euint32, await pool.getLpVpinRegimeHandle(), poolAddr, lp);
+    expect(vpin3).to.equal(3n);
+  });
+
+  it("18. [v6.0 ERA-DEFINING FIRST] EIP-712 Gasless Relayer Blind-Order Permit Breaks msg.sender Timing Correlation & Blocks Replay/Forgery", async function () {
+    const { pool, poolAddr, owner, whaleA, whaleB, attacker } = await deployFixture();
+    const chainId = (await ethers.provider.getNetwork()).chainId;
+    const latestBlk = await ethers.provider.getBlock("latest");
+    const deadline = Number(latestBlk!.timestamp) + 3600;
+    const nonce = await pool.metaOrderNonces(whaleA.address);
+
+    const domain = {
+      name: "OblivionPool",
+      version: "6",
+      chainId,
+      verifyingContract: poolAddr,
+    };
+    const types = {
+      BlindOrderPermit: [
+        { name: "trader", type: "address" },
+        { name: "relayer", type: "address" },
+        { name: "batchId", type: "uint256" },
+        { name: "nonce", type: "uint256" },
+        { name: "deadline", type: "uint64" },
+      ],
+    };
+    // Whale A signs off-chain permit authorizing `attacker` (untrusted gas relayer) for 1-shot order in Batch #1
+    const sig = ethers.Signature.from(
+      await whaleA.signTypedData(domain, types, {
+        trader: whaleA.address,
+        relayer: attacker.address,
+        batchId: 1n,
+        nonce,
+        deadline,
+      })
+    );
+
+    // Forged signer rejected
+    const badSig = ethers.Signature.from(
+      await whaleB.signTypedData(domain, types, {
+        trader: whaleA.address,
+        relayer: attacker.address,
+        batchId: 1n,
+        nonce,
+        deadline,
+      })
+    );
+    await expect(
+      pool.connect(attacker).permitBlindRelayer(whaleA.address, attacker.address, deadline, badSig.v, badSig.r, badSig.s)
+    ).to.be.revertedWithCustomError(pool, "UnauthorizedAgent");
+
+    // Valid EIP-712 permit accepted -> replay of same sig immediately rejected!
+    await pool.connect(attacker).permitBlindRelayer(whaleA.address, attacker.address, deadline, sig.v, sig.r, sig.s);
+    await expect(
+      pool.connect(attacker).permitBlindRelayer(whaleA.address, attacker.address, deadline, sig.v, sig.r, sig.s)
+    ).to.be.revertedWithCustomError(pool, "UnauthorizedAgent");
+
+    // Relayer submits Whale A's blind order paying gas -> Whale A's EOA sent ZERO txs during the batch!
+    const enc = await fhevm
+      .createEncryptedInput(poolAddr, attacker.address)
+      .addBool(true)
+      .add64(2_000_000n)
+      .add64(602_000_000n)
+      .encrypt();
+    await pool
+      .connect(attacker)
+      .submitBlindOrderFor(whaleA.address, enc.handles[0], enc.handles[1], enc.handles[2], enc.inputProof);
+
+    // One-shot permit is now consumed -> second order by relayer MUST REVERT!
+    await expect(
+      pool
+        .connect(attacker)
+        .submitBlindOrderFor(whaleA.address, enc.handles[0], enc.handles[1], enc.handles[2], enc.inputProof)
+    ).to.be.revertedWithCustomError(pool, "UnauthorizedAgent");
+
+    // Batch settles cleanly and Whale A claims the filled 2.00 cWBNB!
+    const res = await settleWithKms(pool, owner, 1);
+    expect(res.heavyScaleQuart).to.equal(4);
+    await pool.connect(whaleA).claimOrder(1, 0);
+    const [, baseHandle] = await pool.getVaultBalances(whaleA.address);
+    const baseAfter = await fhevm.userDecryptEuint(FhevmType.euint64, baseHandle, poolAddr, whaleA);
+    expect(baseAfter).to.equal(12_000_000n); // 10.00 initial + 2.00 filled!
   });
 });

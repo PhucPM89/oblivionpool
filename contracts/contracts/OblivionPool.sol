@@ -6,6 +6,7 @@ import {IERC7984} from "@openzeppelin/confidential-contracts/interfaces/IERC7984
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {ZamaBscConfig} from "./ZamaBscConfig.sol";
+import {OblivionClearingLib} from "./OblivionClearingLib.sol";
 
 interface IAggregatorV3 {
     function decimals() external view returns (uint8);
@@ -127,9 +128,14 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     mapping(address => euint64) private _vaultQuote;
     mapping(address => euint64) private _vaultBase;
 
-    // Hidden LP Inventory (owned by `lpTreasury`)
+    // Hidden LP Inventory & v6.0 Homomorphic Encrypted VPIN Toxicity Regime (0..3 -> LVR auto-defense!)
     euint64 private _lpInventoryQuote;
     euint64 private _lpInventoryBase;
+    euint32 private _encryptedVpinRegime;
+    mapping(address => uint256) public metaOrderNonces;
+    mapping(address => mapping(address => uint256)) private _oneShotRelayerPermitBatch;
+    bytes32 public constant BLIND_ORDER_PERMIT_TYPEHASH =
+        keccak256("BlindOrderPermit(address trader,address relayer,uint256 batchId,uint256 nonce,uint64 deadline)");
 
     struct AgentCap {
         euint64 maxQuotePerBatch;
@@ -246,8 +252,10 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
 
         _lpInventoryQuote = _initZero();
         _lpInventoryBase = _initZero();
+        _encryptedVpinRegime = _initZero32();
         FHE.allow(_lpInventoryQuote, lpTreasury_);
         FHE.allow(_lpInventoryBase, lpTreasury_);
+        FHE.allow(_encryptedVpinRegime, lpTreasury_);
 
         _openNewBatch(snappedPrice, initialBatchDuration_);
     }
@@ -407,10 +415,51 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         bytes calldata inputProof
     ) external nonReentrant returns (uint256 batchId, uint256 orderIndex) {
         if (treasury != msg.sender) {
-            AgentCap storage cap = _agentCaps[treasury][msg.sender];
-            if (!cap.active || block.timestamp > cap.expiresAt) revert UnauthorizedAgent();
+            if (_oneShotRelayerPermitBatch[treasury][msg.sender] == currentBatchId) {
+                _oneShotRelayerPermitBatch[treasury][msg.sender] = 0;
+            } else {
+                AgentCap storage cap = _agentCaps[treasury][msg.sender];
+                if (!cap.active || block.timestamp > cap.expiresAt) revert UnauthorizedAgent();
+            }
         }
         return _submitBlindOrder(treasury, encIsBuy, encBaseAmount, encLimitPrice, inputProof);
+    }
+
+    /**
+     * @notice v6.0 EIP-712 Gasless Relayer Blind-Order Permit (Breaks msg.sender Timing Correlation!):
+     *         Trader signs an off-chain EIP-712 BlindOrderPermit authorizing `relayer` to submit a
+     *         one-shot blind order via `submitBlindOrderFor` in `currentBatchId` without Trader's EOA
+     *         ever broadcasting an on-chain transaction during the batch window!
+     */
+    function permitBlindRelayer(
+        address trader,
+        address relayer,
+        uint64 deadline,
+        uint8 v,
+        bytes32 r,
+        bytes32 s
+    ) external {
+        if (trader == address(0) || relayer == address(0) || block.timestamp > deadline) revert UnauthorizedAgent();
+        if (uint256(s) > 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0 || (v != 27 && v != 28)) {
+            revert UnauthorizedAgent();
+        }
+        uint256 nonce = metaOrderNonces[trader]++;
+        bytes32 domainSep = keccak256(
+            abi.encode(
+                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                keccak256("OblivionPool"),
+                keccak256("6"),
+                block.chainid,
+                address(this)
+            )
+        );
+        bytes32 structHash = keccak256(
+            abi.encode(BLIND_ORDER_PERMIT_TYPEHASH, trader, relayer, currentBatchId, nonce, deadline)
+        );
+        if (ecrecover(keccak256(abi.encodePacked("\x19\x01", domainSep, structHash)), v, r, s) != trader) {
+            revert UnauthorizedAgent();
+        }
+        _oneShotRelayerPermitBatch[trader][relayer] = currentBatchId;
     }
 
     function _submitBlindOrder(
@@ -462,7 +511,7 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         ebool canFill = FHE.and(FHE.and(lotsOk, anyTickElig), balOk);
 
         // Homomorphic AI-Agent per-batch encrypted spend-cap enforcement (0 revert-oracle leak!)
-        if (account != msg.sender) {
+        if (account != msg.sender && _agentCaps[account][msg.sender].active) {
             canFill = _applyAgentCap(batchId, account, isBuy, buyerLockQuote, effBase, canFill);
         }
 
@@ -533,52 +582,18 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
             }
         }
 
-        // Pre-compute Hidden LP capacities in euint32 quarter-lots ONCE (O(1) divisions, ZERO muls in tick loop!):
-        // Max possible batch quarter-lots = 32 * 250_000 * 4 = 32_000_000 << 2^31.
+        // Delegatecall O(5) Homomorphic Clearing + Avellaneda-Stoikov Skew + VPIN LVR Defense!
         uint64 maxBatchQ = uint64(MAX_ORDERS_PER_BATCH) * MAX_ORDER_LOTS * 4;
-        euint32 lpBaseCapQ = FHE.asEuint32(FHE.min(FHE.div(_lpInventoryBase, LOT_QUARTER_BASE), maxBatchQ));
-        // Conservative cap using highest tick p_4 guarantees 100% LP quote solvency at EVERY tick k <= 4!
-        euint32 lpQuoteCapQ = FHE.asEuint32(
-            FHE.min(FHE.div(_lpInventoryQuote, LOT_QUARTER_BASE * b.tickDollars[NUM_TICKS - 1]), maxBatchQ)
+        euint8 packed = OblivionClearingLib.computePackedClearingOutcome(
+            b.tickBuyLots,
+            b.tickSellLots,
+            _lpInventoryBase,
+            _lpInventoryQuote,
+            _encryptedVpinRegime,
+            b.tickDollars[NUM_TICKS - 1],
+            LOT_QUARTER_BASE,
+            maxBatchQ
         );
-        // Encrypted Avellaneda-Stoikov LP inventory skew (true if LP holds excess base vs quote value!)
-        ebool lpBaseHeavy = FHE.gt(lpBaseCapQ, lpQuoteCapQ);
-
-        euint32 bestScore = FHE.asEuint32(0);
-        euint8 bestTick = FHE.asEuint8(2); // Default mid tick
-        euint8 bestAlpha = FHE.asEuint8(0); // 0 = Refund
-
-        for (uint8 k = 0; k < NUM_TICKS; k++) {
-            (euint8 alphaK, euint32 clearedQVolK) = _evaluateTickClearing(
-                b.tickBuyLots[k],
-                b.tickSellLots[k],
-                lpBaseCapQ,
-                lpQuoteCapQ
-            );
-
-            // Avellaneda-Stoikov skew tie-breaker (pure shift << 3 + bonus in [0..4] -> ZERO muls!):
-            // Volume strictly dominates (8 * clearedQVolK); ties break toward rebalancing Hidden LP inventory.
-            euint32 skewBonus = FHE.select(
-                lpBaseHeavy,
-                FHE.asEuint32(uint32(NUM_TICKS - 1 - k)),
-                FHE.asEuint32(uint32(k))
-            );
-            ebool tickActive = FHE.gt(alphaK, 0);
-            euint32 scoreK = FHE.select(
-                tickActive,
-                FHE.add(FHE.shl(clearedQVolK, 3), skewBonus),
-                FHE.asEuint32(0)
-            );
-
-            ebool better = FHE.gt(scoreK, bestScore);
-            bestScore = FHE.select(better, scoreK, bestScore);
-            bestTick = FHE.select(better, FHE.asEuint8(k), bestTick);
-            bestAlpha = FHE.select(better, alphaK, bestAlpha);
-        }
-
-        // Pack winning (bestTick in 0..4, bestAlpha in 0..4) into ONE single 6-bit euint8!
-        // ZERO direction bits (`buyDominates`, `lpBaseHeavy`) are ever decrypted!
-        euint8 packed = FHE.or(FHE.shl(bestTick, 3), bestAlpha);
         b.packedOutcome = packed;
         b.settlementRequestedAt = uint64(block.timestamp);
         b.state = BatchState.PendingDecryption;
@@ -662,6 +677,11 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
             FHE.allowThis(_lpInventoryQuote);
             FHE.allow(_lpInventoryBase, lpTreasury);
             FHE.allow(_lpInventoryQuote, lpTreasury);
+
+            // v6.0 Homomorphic VPIN Regime Update via DELEGATECALL
+            _encryptedVpinRegime = OblivionClearingLib.updateEncryptedVpin(_encryptedVpinRegime, netQLots, totalQLots);
+            FHE.allowThis(_encryptedVpinRegime);
+            FHE.allow(_encryptedVpinRegime, lpTreasury);
 
             emit BatchFinalized(batchId, true, cTick, cPrice, alpha);
         } else {
@@ -838,10 +858,13 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
         lpTreasury = newLp;
         _lpInventoryQuote = FHE.add(_lpInventoryQuote, FHE.asEuint64(0));
         _lpInventoryBase = FHE.add(_lpInventoryBase, FHE.asEuint64(0));
+        _encryptedVpinRegime = FHE.add(_encryptedVpinRegime, FHE.asEuint32(0));
         FHE.allowThis(_lpInventoryQuote);
         FHE.allowThis(_lpInventoryBase);
+        FHE.allowThis(_encryptedVpinRegime);
         FHE.allow(_lpInventoryQuote, newLp);
         FHE.allow(_lpInventoryBase, newLp);
+        FHE.allow(_encryptedVpinRegime, newLp);
         emit LpTreasuryUpdated(newLp);
     }
 
@@ -889,6 +912,10 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
 
     function getLpInventoryHandles() external view returns (euint64 invQuote, euint64 invBase) {
         return (_lpInventoryQuote, _lpInventoryBase);
+    }
+
+    function getLpVpinRegimeHandle() external view returns (euint32) {
+        return _encryptedVpinRegime;
     }
 
     function getBatchTickPrices(uint256 batchId) external view returns (uint64[NUM_TICKS] memory prices) {
@@ -955,53 +982,8 @@ contract OblivionPool is ZamaBscConfig, Ownable, ReentrancyGuard {
     }
 
     // -------------------------------------------------------------------------
-    // 7. Internal Homomorphic Tick Evaluator & Helpers
+    // 7. Internal Helpers
     // -------------------------------------------------------------------------
-
-    /**
-     * @dev Symmetric Zero-Mul HCU-Optimal Tick Evaluator:
-     *      Exploits Buy/Sell symmetry via `(heavy, light)` to evaluate all 3 anti-whale pro-rata tiers
-     *      `alpha in {1 (25%), 2 (50%), 4 (100%)}` using pure euint32 bit-shifts (`id`, `<<1`, `<<2`).
-     *      Total 5-tick settlement HCU: ~13M HCU (comfortably under Zama's 20M HCU tx & 5M depth limits!).
-     */
-    function _evaluateTickClearing(
-        euint32 buyLots,
-        euint32 sellLots,
-        euint32 lpBaseCapQ,
-        euint32 lpQuoteCapQ
-    ) internal returns (euint8 bestAlpha, euint32 bestClearedQVol) {
-        ebool origBuyDom = FHE.ge(buyLots, sellLots);
-        euint32 heavy = FHE.select(origBuyDom, buyLots, sellLots);
-        euint32 light = FHE.select(origBuyDom, sellLots, buyLots);
-        ebool hasVolume = FHE.gt(heavy, 0);
-
-        euint32 lpCapHeavy = FHE.select(origBuyDom, lpBaseCapQ, lpQuoteCapQ);
-        euint32 lpCapLight = FHE.select(origBuyDom, lpQuoteCapQ, lpBaseCapQ);
-
-        euint32 heavy4 = FHE.shl(heavy, 2);
-        euint32 light4 = FHE.shl(light, 2);
-        euint32 heavy2 = FHE.shl(heavy, 1);
-
-        // Tier 1: alpha = 1 (25% heavy / 100% light)
-        ebool dom1 = FHE.ge(heavy, light4);
-        euint32 net1 = FHE.select(dom1, FHE.sub(heavy, light4), FHE.sub(light4, heavy));
-        ebool ok1 = FHE.and(hasVolume, FHE.le(net1, FHE.select(dom1, lpCapHeavy, lpCapLight)));
-        bestAlpha = FHE.select(ok1, FHE.asEuint8(1), FHE.asEuint8(0));
-        bestClearedQVol = FHE.select(ok1, FHE.add(heavy, light4), FHE.asEuint32(0));
-
-        // Tier 2: alpha = 2 (50% heavy / 100% light)
-        ebool dom2 = FHE.ge(heavy2, light4);
-        euint32 net2 = FHE.select(dom2, FHE.sub(heavy2, light4), FHE.sub(light4, heavy2));
-        ebool ok2 = FHE.and(hasVolume, FHE.le(net2, FHE.select(dom2, lpCapHeavy, lpCapLight)));
-        bestAlpha = FHE.select(ok2, FHE.asEuint8(2), bestAlpha);
-        bestClearedQVol = FHE.select(ok2, FHE.add(heavy2, light4), bestClearedQVol);
-
-        // Tier 3: alpha = 4 (100% full fill — heavy >= light guaranteed -> single sub!)
-        euint32 net4 = FHE.sub(heavy4, light4);
-        ebool ok4 = FHE.and(hasVolume, FHE.le(net4, lpCapHeavy));
-        bestAlpha = FHE.select(ok4, FHE.asEuint8(4), bestAlpha);
-        bestClearedQVol = FHE.select(ok4, FHE.add(heavy4, light4), bestClearedQVol);
-    }
 
     function _openNewBatch(uint64 snappedOraclePrice_, uint64 duration_) internal returns (uint256 newId) {
         newId = currentBatchId + 1;
